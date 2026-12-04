@@ -1,0 +1,130 @@
+"""Inspect standalone disks and boot disposable overlays on the worker."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def disk_info(path):
+    return json.loads(subprocess.check_output(["qemu-img", "info", "--output=json", path]))
+
+
+def check_disk(info, expected_format=None, expected_size=None):
+    details = info.get("format-specific", {}).get("data", {})
+    if (info["format"] not in {"qcow2", "raw"} or info.get("backing-filename")
+            or info.get("full-backing-filename") or info.get("encrypted")
+            or details.get("data-file") or details.get("encrypt") or details.get("corrupt")
+            or details.get("dirty-flag") or info.get("dirty-flag")):
+        raise ValueError("Expected a standalone, unencrypted RAW or QCOW2 disk")
+    if expected_format is not None and info["format"] != expected_format:
+        raise ValueError(f"Expected disk format {expected_format}")
+    if expected_size is not None and info["virtual-size"] != expected_size:
+        raise ValueError(f"Expected virtual size {expected_size} bytes")
+    return info
+
+
+def boot(image, directory, disk_format, packages, firmware):
+    instance = f"iid-test-{uuid.uuid4()}"
+    key = directory / "key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
+                    "-f", key], check=True)
+    public = key.with_suffix(".pub").read_text().strip()
+    (directory / "meta-data").write_text(f"instance-id: {instance}\nlocal-hostname: factory-test\n")
+    (directory / "user-data").write_text(
+        "#cloud-config\n"
+        "users:\n"
+        "  - name: ubuntu\n"
+        "    lock_passwd: true\n"
+        "    shell: /bin/bash\n"
+        "    sudo: 'ALL=(ALL) NOPASSWD:ALL'\n"
+        "    ssh_authorized_keys:\n"
+        f"      - {public}\n"
+    )
+    subprocess.run(["genisoimage", "-quiet", "-o", "seed.iso", "-V", "CIDATA",
+                    "-J", "-r", "meta-data", "user-data"], cwd=directory, check=True)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", disk_format,
+                    "-b", image, "overlay.qcow2"], cwd=directory, check=True)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    ssh = ["ssh", "-F", "/dev/null", "-i", str(key), "-p", str(port),
+           "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+           "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=accept-new",
+           "-o", f"UserKnownHostsFile={directory}/known_hosts", "ubuntu@127.0.0.1"]
+    bios = ["-bios", firmware] if firmware else []
+    vm = subprocess.Popen([
+        "qemu-system-x86_64", *bios, "-machine", "pc,accel=kvm", "-cpu", "host",
+        "-m", "1536", "-smp", "2", "-display", "none", "-monitor", "none",
+        "-serial", "none", "-no-reboot", "-boot", "c",
+        "-drive", "file=overlay.qcow2,format=qcow2,if=virtio", "-cdrom", "seed.iso",
+        "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
+        "-device", "virtio-net-pci,netdev=net0", "-device", "virtio-serial-pci",
+        "-chardev", "null,id=agent", "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0"
+    ], cwd=directory, stdin=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            if vm.poll() is not None:
+                raise RuntimeError(f"QEMU exited during startup with status {vm.returncode}")
+            ready = subprocess.run(ssh + ["true"], stdin=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=10)
+            if ready.returncode == 0:
+                break
+            time.sleep(2)
+        else:
+            raise TimeoutError("Fresh NoCloud SSH access timed out after 5 minutes")
+        script = Path(__file__).with_name("guest-check.sh").read_text()
+        key_material = public.split()[1]
+        # SSH passes its remote command through the guest shell.
+        remote = shlex.join(["sudo", "sh", "-s", "--", instance, key_material, *packages])
+        result = subprocess.run(ssh + [remote],
+                                input=script, text=True, stdout=subprocess.PIPE,
+                                check=True, timeout=180)
+        machine, host_key = result.stdout.strip().splitlines()
+        if not re.fullmatch(r"[0-9a-f]{32}", machine) or not host_key.startswith("SHA256:"):
+            raise ValueError("Invalid machine ID or SSH host fingerprint")
+        return {"instance_id": instance, "machine_id": machine, "host_key": host_key}
+    finally:
+        if vm.poll() is None:
+            vm.terminate()
+            try:
+                vm.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                vm.kill()
+                vm.wait()
+
+
+def validate(image, disk_format, size, *, boot_test=True, packages=(), expected_digest=None,
+             scratch=None, firmware=None):
+    check_disk(disk_info(image), disk_format, size)
+    if disk_format == "qcow2":
+        subprocess.run(["qemu-img", "check", "-q", "-f", disk_format, image], check=True)
+    original = sha256(image)
+    if expected_digest and original != expected_digest:
+        raise ValueError("Artifact checksum does not match the build manifest")
+    if not boot_test:
+        return {"status": "unvalidated", "reason": "Boot test disabled by recipe",
+                "sha256": original}
+    clones = []
+    for _ in range(2):
+        with tempfile.TemporaryDirectory(dir=scratch or image.parent) as directory:
+            clones.append(boot(image, Path(directory), disk_format, packages, firmware))
+    for field in ("machine_id", "host_key"):
+        if clones[0][field] == clones[1][field]:
+            raise ValueError(f"Clones share the same {field}")
+    if sha256(image) != original:
+        raise ValueError("Artifact digest changed during boot verification")
+    return {"status": "passed", "sha256": original, "clones": clones}

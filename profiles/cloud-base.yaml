@@ -1,0 +1,4 @@
+id: cloud-base
+version: 1
+supported_adapters: [ubuntu-24.04]
+components: [cloud-init, qemu-guest-agent]

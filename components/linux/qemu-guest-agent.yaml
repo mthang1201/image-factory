@@ -1,0 +1,4 @@
+id: qemu-guest-agent
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [qemu-guest-agent]

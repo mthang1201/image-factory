@@ -1,0 +1,5 @@
+id: developer
+version: 1
+supported_adapters: [ubuntu-24.04]
+components: [cloud-init, qemu-guest-agent]
+packages: [git, python3]

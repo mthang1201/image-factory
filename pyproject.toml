@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "image-factory"
+version = "0.2.0"
+description = "Build and validate Ubuntu VM disk images with Packer and KVM"
+requires-python = ">=3.11"
+dependencies = ["typer==0.16.1", "click==8.2.1", "pydantic==2.11.10", "PyYAML==6.0.3", "questionary==2.1.1"]
+
+[project.scripts]
+image-factory = "image_factory.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+image_factory = ["guest-check.sh"]

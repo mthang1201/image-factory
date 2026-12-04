@@ -1,0 +1,18 @@
+schema_version: 1
+name: ubuntu-developer
+version: 1.0.0
+source:
+  type: catalog
+  id: ubuntu-24.04-amd64
+adapter: ubuntu-24.04
+profile: developer
+customization:
+  packages: [curl]
+build:
+  cpus: 2
+  memory_mb: 1536
+  disk_size_gib: 8
+output:
+  format: qcow2
+validation:
+  boot_test: true

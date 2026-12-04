@@ -1,0 +1,314 @@
+"""Execute the native Packer build and validate its result before release."""
+
+from contextlib import contextmanager, suppress
+import fcntl
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import uuid
+
+import yaml
+
+from .artifacts import directory, lock, released_image, timestamp, write_json
+from .config import LocalSource, Resolution
+from .validation import check_disk, disk_info, sha256, validate
+
+
+GIB = 1024**3
+TOOLS = ("packer", "qemu-system-x86_64", "qemu-img", "genisoimage", "ssh", "ssh-keygen", "curl")
+
+
+def doctor():
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ValueError("Builds require a Linux x86_64 host with KVM.")
+    if os.geteuid() == 0:
+        raise ValueError("Run as the dedicated non-root build account")
+    missing = [tool for tool in TOOLS if not shutil.which(tool)]
+    if missing:
+        raise ValueError(f"Install the missing tools: {', '.join(missing)}")
+    try:
+        with open("/dev/kvm", "r+b", buffering=0) as device:
+            if fcntl.ioctl(device, 0xAE00) != 12:
+                raise ValueError("Unsupported KVM API")
+    except OSError as error:
+        raise ValueError(f"KVM unavailable: {error}") from error
+    tools = {tool: subprocess.check_output(
+        [tool, "version" if tool == "packer" else "--version"], text=True,
+        env={**os.environ, "CHECKPOINT_DISABLE": "1"}
+    ).splitlines()[0] for tool in TOOLS[:3]}
+    if tools["packer"] != "Packer v1.14.2":
+        raise ValueError("Install the pinned Packer version 1.14.2")
+    tools["packer-plugin-qemu"] = "1.1.8"
+    candidates = (Path.home() / "firmware/bios-256k.bin",
+                  Path("/usr/share/seabios/bios-256k.bin"))
+    firmware = next((path for path in candidates if path.is_file()), None)
+    if explicit := os.environ.get("IMAGE_FACTORY_SEABIOS"):
+        firmware = Path(explicit).resolve()
+    if firmware is None or not firmware.is_file():
+        raise ValueError("Install SeaBIOS or set IMAGE_FACTORY_SEABIOS to the BIOS binary")
+    bios = firmware.read_bytes()
+    version = re.search(rb"(?:rel-)?[0-9]+\.[0-9]+\.[0-9]+-(?:debian|ubuntu|release)[a-zA-Z0-9.+_-]*", bios)
+    tools["firmware"] = {
+        "path": str(firmware.resolve()), "sha256": sha256(firmware),
+        "version": version.group().decode() if version else "SeaBIOS (see binary digest)",
+    }
+    return {"hostname": platform.node(), "tools": tools}
+
+
+def resources(path, cpus, memory_mb, disk_gib):
+    cpu_count = len(os.sched_getaffinity(0))
+    available = next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
+                     if line.startswith("MemAvailable:"))
+    if max(cpus, 2) > cpu_count or (max(memory_mb, 1536) + 1024) * 1024 > int(available):
+        raise ValueError("Insufficient available CPU or RAM for the guest and host reserve")
+    if shutil.disk_usage(path).free < (disk_gib * 3 + 2) * GIB:
+        raise ValueError("Insufficient free disk for source, working disk, and validation overlay")
+
+
+@contextmanager
+def cancellation():
+    def interrupt(signum, frame):
+        # Allow Packer and QEMU cleanup to finish after the first cancellation.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    handlers = {sig: signal.signal(sig, interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+
+
+def stream(args, log, *, env=None, cwd=None, inventory=None):
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace",
+                          start_new_session=True, env=env, cwd=cwd) as child:
+        try:
+            for line in child.stdout:
+                print(line, end="", flush=True)
+                log.write(line)
+                log.flush()
+                if inventory is not None:
+                    package = re.fullmatch(
+                        r"==> qemu\.noble: IMAGE_FACTORY_PACKAGE ([a-z0-9+.:\-]+) ([a-zA-Z0-9.+:~\-]+)",
+                        line.strip(),
+                    )
+                    if package:
+                        inventory[package[1]] = package[2]
+            status = child.wait()
+        except BaseException:
+            if child.poll() is None:
+                # Packer's launcher forwards SIGTERM to the build before group escalation.
+                child.terminate()
+                try:
+                    remaining, _ = child.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGTERM)
+                    try:
+                        remaining, _ = child.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        with suppress(ProcessLookupError):
+                            os.killpg(child.pid, signal.SIGKILL)
+                        remaining, _ = child.communicate()
+                log.write(remaining)
+                log.flush()
+            # Packer may exit before a guest or plugin in its process group.
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+        if status:
+            raise RuntimeError(f"{args[0]} {args[1]} failed with exit status {status}. See build.log.")
+
+
+def acquire(root, plan, scratch, log):
+    source = scratch / "source.img"
+    expected = plan.source.get("sha256")
+    original = None
+    max_bytes = (plan.recipe.build.disk_size_gib + 1) * GIB
+    if isinstance(plan.recipe.source, LocalSource):
+        original = root / plan.source["path"]
+        if original.is_relative_to(root / "outputs"):
+            manifest, _ = released_image(original.parent, require_validated=True)
+            recorded = manifest["artifact"]["sha256"]
+            if expected and expected != recorded:
+                raise ValueError("Recipe checksum conflicts with the previous output manifest")
+            expected = recorded
+        if original.stat().st_size > max_bytes:
+            raise ValueError("Source file exceeds the selected disk size budget")
+        subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
+                       check=True)
+    else:
+        cached = directory(root / "cache") / f"{expected}.img"
+        if (cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= max_bytes
+                and sha256(cached) == expected):
+            shutil.copyfile(cached, source)
+        else:
+            url = plan.source["url"]
+            stream(["curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
+                    "--location", "--max-redirs", "0", "--connect-timeout", "15", "--max-time", "900", "--max-filesize", str(max_bytes), "--output", str(source),
+                    "--", url], log)
+            if sha256(source) != expected:
+                raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
+            # scratch and cache share the project filesystem.
+            source.replace(cached)
+            shutil.copyfile(cached, source)
+    if source.is_symlink():
+        raise ValueError("Source changed to a symlink during acquisition")
+    digest = sha256(source)
+    if expected and digest != expected:
+        raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
+    expected_format = plan.source.get("format")
+    if plan.recipe.resolved:
+        expected_format = plan.recipe.resolved.source_format
+    info = check_disk(disk_info(source), expected_format)
+    plan.source.update(format=info["format"], sha256=digest)
+    if info["virtual-size"] > plan.recipe.build.disk_size_gib * GIB:
+        raise ValueError("Requested disk size would shrink the source. Increase disk_size_gib.")
+    return source, original
+
+
+def prepare_inputs(root, plan, scratch):
+    inputs = directory(scratch / "inputs")
+    (inputs / "packages").write_text("\n".join(plan.packages) + "\n")
+    if plan.recipe.customization.update_os:
+        (inputs / "update").touch()
+    for index, package in enumerate(plan.local_packages):
+        staged = inputs / f"package-{index}.deb"
+        shutil.copyfile(root / package.path, staged, follow_symlinks=False)
+        if staged.is_symlink():
+            raise ValueError(f"Local package changed to a symlink: {package.path}")
+        digest = sha256(staged)
+        if package.sha256 and package.sha256 != digest:
+            raise ValueError(f"Local package checksum changed: {package.path}")
+        package.sha256 = digest
+    return inputs
+
+
+def packer_image(root, plan, work, scratch, source, inputs, log, inventory, firmware):
+    template = root / "templates/ubuntu-24.04/disk"
+    variables = {
+        "source_image": str(source), "source_sha256": plan.source["sha256"],
+        "work_dir": str(work), "inputs_dir": str(inputs), "firmware": firmware,
+        "output_format": plan.recipe.output.format, **plan.recipe.build.model_dump(),
+    }
+    var_file = scratch / "build.pkrvars.json"
+    write_json(var_file, variables)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "image-factory",
+                    "-f", work / "build_key"], check=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PACKER_LOG", "PKR_VAR_"))}
+    env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(scratch))
+    stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
+    for command in ("validate", "build"):
+        color = ["-color=false"] if command == "build" else []
+        stream(["packer", command, *color, f"-var-file={var_file}", str(template)],
+               log, env=env, cwd=scratch, inventory=inventory)
+    manifest = json.loads((work / "packer-manifest.json").read_text())
+    files = [Path(entry["name"]).resolve() for build in manifest["builds"] for entry in build["files"]]
+    name = f"image.{plan.recipe.output.format}"
+    disk = work / "disk" / name
+    if files != [disk] or disk.is_symlink() or not disk.is_file():
+        raise ValueError("Packer manifest did not identify the expected standalone image")
+    if not inventory:
+        raise ValueError("Provisioning did not record the verified guest packages")
+    image = work / name
+    disk.rename(image)
+    shutil.rmtree(work / "disk")
+    return image
+
+
+def run_build(root, plan):
+    host = doctor()
+    recipe = plan.recipe
+    firmware = host["tools"]["firmware"]["path"]
+    if any(character in str(root) for character in ",\r\n"):
+        raise ValueError("Project path must not contain commas or line breaks")
+    with cancellation(), lock(root):
+        resources(root, recipe.build.cpus, recipe.build.memory_mb, recipe.build.disk_size_gib)
+        output = directory(root / "outputs" / recipe.name / recipe.version)
+        work_root = directory(root / "work")
+        if output.stat().st_dev != work_root.stat().st_dev:
+            raise ValueError("work/ and outputs/ must share a filesystem")
+        build_id = uuid.uuid4().hex
+        work = work_root / build_id
+        work.mkdir(mode=0o700)
+        started = timestamp()
+        status = {"build_id": build_id, "started_at": started}
+
+        def update(stage, **details):
+            write_json(work / "status.json", {**status, "status": stage,
+                                             "updated_at": timestamp(), **details})
+
+        update("planned")
+        try:
+            with tempfile.TemporaryDirectory(dir=work) as temporary, (work / "build.log").open("w") as log:
+                scratch = Path(temporary)
+                update("building")
+                source, original = acquire(root, plan, scratch, log)
+                inputs = prepare_inputs(root, plan, scratch)
+                recipe.source.sha256 = plan.source["sha256"]
+                if isinstance(recipe.source, LocalSource):
+                    recipe.source.path = plan.source["path"]
+                recipe.customization.local_packages = plan.local_packages
+                recipe.resolved = Resolution(
+                    source_format=plan.source["format"], source_sha256=plan.source["sha256"],
+                    components=plan.components, profile_version=plan.profile_version,
+                    packages=plan.packages,
+                )
+                (work / "recipe.yaml").write_text(yaml.safe_dump(
+                    recipe.model_dump(exclude_none=True, mode="json"), sort_keys=False))
+                inventory = {}
+                try:
+                    image = packer_image(root, plan, work, scratch, source, inputs, log, inventory, firmware)
+                finally:
+                    for file in ("build_key", "build_key.pub"):
+                        (work / file).unlink(missing_ok=True)
+                if original and sha256(original) != plan.source["sha256"]:
+                    raise ValueError("Original local source changed during the build")
+                source.unlink()
+                update("validating")
+                result = validate(image, recipe.output.format, recipe.build.disk_size_gib * GIB,
+                                  boot_test=recipe.validation.boot_test,
+                                  packages=[f"{key}={value}" for key, value in inventory.items()],
+                                  scratch=scratch, firmware=firmware)
+            template = root / "templates/ubuntu-24.04/disk"
+            write_json(work / "manifest.json", {
+                "schema_version": 1, "build_id": build_id, "started_at": started,
+                "finished_at": timestamp(), "host": host, "disk_model": "virtio",
+                "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
+                "template_files": {str(file.relative_to(template)): sha256(file)
+                                   for file in sorted(template.rglob("*")) if file.is_file()},
+                "source": plan.source, "components": plan.components,
+                "profile_version": plan.profile_version, "installed_packages": inventory,
+                "validation": result["status"],
+                "artifact": {"path": image.name, "format": recipe.output.format,
+                             "size_bytes": image.stat().st_size,
+                             "virtual_size": recipe.build.disk_size_gib * GIB,
+                             "sha256": result["sha256"]},
+            })
+            write_json(work / "validation.json", result)
+            (work / "checksum.sha256").write_text(f"{result['sha256']}  {image.name}\n")
+            update("succeeded" if result["status"] == "passed" else "unvalidated")
+            destination = output / build_id
+            work.rename(destination)
+        except (Exception, KeyboardInterrupt) as error:
+            if work.exists():
+                for file in ("image.raw", "image.qcow2"):
+                    (work / file).unlink(missing_ok=True)
+                if (work / "disk").exists():
+                    shutil.rmtree(work / "disk")
+                stage = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"
+                reason = str(error) or "Build interrupted"
+                write_json(work / "validation.json", {"status": stage, "reason": reason})
+                update(stage, error=reason)
+                print(f"Build records: {work}", flush=True)
+            raise
+    return destination, result

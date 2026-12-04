@@ -1,0 +1,59 @@
+"""Workspace ownership, build locking, and artifact records."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+from pathlib import Path
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def write_json(path, value):
+    pending = path.with_name(f".{path.name}.tmp")
+    pending.write_text(json.dumps(value, indent=2) + "\n")
+    pending.replace(path)
+
+
+def directory(path):
+    if path.resolve() != path:
+        raise ValueError(f"Workspace directory must not use symlinks: {path}")
+    path.mkdir(exist_ok=True, parents=True, mode=0o700)
+    return path
+
+
+@contextmanager
+def lock(root):
+    path = directory(root / "work") / "build.lock"
+    if path.is_symlink():
+        raise ValueError(f"Lock must not use a symlink: {path}")
+    with path.open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another Image Factory run holds the workspace lock") from None
+        yield
+
+
+def released_image(path, *, require_validated=False):
+    manifest = json.loads((path / "manifest.json").read_text())
+    status = json.loads((path / "status.json").read_text())
+    if status["status"] not in {"succeeded", "unvalidated"}:
+        raise ValueError("Output is incomplete")
+    if require_validated and (status["status"] != "succeeded" or manifest["validation"] != "passed"):
+        raise ValueError("Previous sources must be validated outputs")
+    artifact = manifest["artifact"]
+    image = path / f"image.{artifact['format']}"
+    if (artifact["format"] not in {"qcow2", "raw"} or artifact["path"] != image.name
+            or image.is_symlink() or not image.is_file()):
+        raise ValueError("Invalid artifact path in manifest")
+    return manifest, image
+
+
+def output_path(root, reference):
+    path = root / Path(reference)
+    if not path.is_relative_to(root / "outputs") or path.resolve(strict=True) != path:
+        raise ValueError("Choose a completed build directory under outputs/")
+    return path

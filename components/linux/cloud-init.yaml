@@ -1,0 +1,4 @@
+id: cloud-init
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [cloud-init]

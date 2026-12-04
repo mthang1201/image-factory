@@ -1,0 +1,277 @@
+"""Read and resolve reviewed Ubuntu build recipes."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, StrictBool, StrictInt, field_validator
+import yaml
+
+
+Slug = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{0,62}$")]
+Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+Package = Annotated[str, StringConstraints(
+    pattern=r"^[a-z0-9][a-z0-9+.-]*(?::amd64)?(?:=[a-zA-Z0-9][a-zA-Z0-9.+:~\-]*)?$"
+)]
+Adapter = Literal["ubuntu-24.04"]
+DiskFormat = Literal["qcow2", "raw"]
+MANDATORY = ["cloud-init", "qemu-guest-agent"]
+
+
+class UniqueLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        pairs = self.construct_pairs(node, deep=deep)
+        result = {}
+        for key, value in pairs:
+            if not isinstance(key, str) or key in result:
+                raise ValueError(f"Invalid or duplicate YAML key: {key!r}")
+            result[key] = value
+        return result
+
+
+def load_yaml(path):
+    return yaml.load(path.read_text(), Loader=UniqueLoader)
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class CatalogSource(StrictModel):
+    type: Literal["catalog"]
+    id: Slug
+    sha256: Digest | None = None
+
+
+class LocalSource(StrictModel):
+    type: Literal["local"]
+    path: str
+    kind: Literal["disk"]
+    sha256: Digest | None = None
+
+
+class URLSource(StrictModel):
+    type: Literal["url"]
+    url: str
+    kind: Literal["disk"]
+    sha256: Digest
+
+
+class LocalPackage(StrictModel):
+    path: str
+    sha256: Digest | None = None
+
+
+class Customization(StrictModel):
+    components: list[Slug] = Field(default_factory=list)
+    packages: list[Package] = Field(default_factory=list)
+    local_packages: list[str | LocalPackage] = Field(default_factory=list)
+    update_os: StrictBool = False
+
+
+class Resources(StrictModel):
+    cpus: StrictInt = Field(default=2, ge=1, le=64)
+    memory_mb: StrictInt = Field(default=1536, ge=1024, le=131072)
+    disk_size_gib: StrictInt = Field(default=8, ge=4, le=1024)
+
+
+class Output(StrictModel):
+    format: DiskFormat = "qcow2"
+
+
+class Validation(StrictModel):
+    boot_test: StrictBool = True
+
+
+class Recipe(StrictModel):
+    schema_version: Literal[1]
+    name: Slug
+    version: Slug
+    source: Annotated[CatalogSource | LocalSource | URLSource, Field(discriminator="type")]
+    adapter: Adapter
+    profile: Slug | None = None
+    customization: Customization = Field(default_factory=Customization)
+    build: Resources = Field(default_factory=Resources)
+    output: Output = Field(default_factory=Output)
+    validation: Validation = Field(default_factory=Validation)
+    resolved: "Resolution | None" = None
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def require_integer_version(cls, value):
+        if type(value) is not int:
+            raise ValueError("Schema version must be the integer 1")
+        return value
+
+
+class Resolution(StrictModel):
+    source_format: DiskFormat
+    source_sha256: Digest
+    architecture: Literal["amd64"] = "amd64"
+    firmware: Literal["bios"] = "bios"
+    adapter_version: Literal[1] = 1
+    components: dict[Slug, StrictInt]
+    profile_version: StrictInt | None = None
+    packages: list[Package]
+
+
+class CatalogEntry(StrictModel):
+    adapter: Adapter
+    kind: Literal["disk"]
+    format: DiskFormat
+    architecture: Literal["amd64"]
+    firmware: Literal["bios"]
+    url: str
+    sha256: Digest
+
+
+class Catalog(StrictModel):
+    images: dict[Slug, CatalogEntry]
+    allowed_https_hosts: list[str]
+
+
+class Component(StrictModel):
+    id: Slug
+    version: StrictInt = Field(ge=1)
+    supported_adapters: list[Adapter]
+    packages: list[Package] = Field(default_factory=list)
+
+
+class Profile(Component):
+    components: list[Slug] = Field(default_factory=list)
+
+
+@dataclass
+class Plan:
+    recipe: Recipe
+    source: dict
+    packages: list[str]
+    components: dict[str, int]
+    profile_version: int | None
+    local_packages: list[LocalPackage]
+
+    def document(self):
+        return {
+            "recipe": self.recipe.model_dump(mode="json", exclude_none=True),
+            "source": self.source,
+            "packages": self.packages,
+            "components": self.components,
+            "profile_version": self.profile_version,
+            "local_packages": [item.model_dump(exclude_none=True) for item in self.local_packages],
+        }
+
+
+def catalog(root):
+    return Catalog.model_validate(load_yaml(root / "catalog/images.yaml"))
+
+
+def presets(directory, schema):
+    entries = {}
+    for path in sorted(directory.glob("*.yaml")):
+        entry = schema.model_validate(load_yaml(path))
+        if entry.id != path.stem:
+            raise ValueError(f"ID must match filename in {path}")
+        entries[entry.id] = entry
+    return entries
+
+
+def lookup(entries, identifier, label):
+    if identifier not in entries:
+        raise ValueError(f"Unknown {label} {identifier!r}. Run image-factory list {label}s.")
+    return entries[identifier]
+
+
+def check_url(url, allowed):
+    value = urlsplit(url)
+    if (value.scheme != "https" or value.netloc != value.hostname or value.hostname not in allowed
+            or not value.path.startswith("/") or "?" in url or "#" in url
+            or any(character.isspace() or ord(character) < 32 for character in url)
+            or "\\" in url):
+        raise ValueError("Use a direct HTTPS URL on an approved catalog host without credentials, query, or fragment")
+
+
+def input_path(root, reference, allowed, suffixes):
+    path = Path(reference)
+    if ".." in path.parts or not path.name:
+        raise ValueError(f"Invalid input path: {reference!r}")
+    path = root / path
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        raise ValueError("Input must be inside the project workspace") from None
+    if not any(relative.is_relative_to(parent) for parent in allowed):
+        raise ValueError(f"Input must be under {', '.join(allowed)}")
+    if path.resolve(strict=True) != path or not path.is_file() or path.suffix.lower() not in suffixes:
+        raise ValueError(f"Expected a regular input file without symlinks: {reference!r}")
+    return path
+
+
+def resolve(root, recipe):
+    reviewed = catalog(root)
+    source = recipe.source
+    metadata = {"kind": "disk", "architecture": "amd64", "firmware": "bios",
+                "adapter": recipe.adapter, "adapter_version": 1}
+    if isinstance(source, CatalogSource):
+        entry = lookup(reviewed.images, source.id, "image")
+        if source.sha256 and source.sha256 != entry.sha256:
+            raise ValueError("Catalog source checksum changed. Review the catalog entry before rebuilding.")
+        check_url(entry.url, reviewed.allowed_https_hosts)
+        metadata.update(entry.model_dump(), id=source.id)
+    elif isinstance(source, URLSource):
+        check_url(source.url, reviewed.allowed_https_hosts)
+        metadata.update(url=source.url, sha256=source.sha256)
+    else:
+        path = input_path(root, source.path, ("inputs/images", "outputs"), (".img", ".qcow2", ".raw"))
+        if path.is_relative_to(root / "outputs"):
+            from .artifacts import released_image
+            _, image = released_image(path.parent, require_validated=True)
+            if image != path:
+                raise ValueError("Select the published image file from a completed output")
+        metadata.update(path=path.relative_to(root).as_posix(), sha256=source.sha256)
+
+    profile = None
+    if recipe.profile:
+        profile = lookup(presets(root / "profiles", Profile), recipe.profile, "profile")
+        if recipe.adapter not in profile.supported_adapters:
+            raise ValueError(f"Profile {profile.id} does not support {recipe.adapter}")
+    components = presets(root / "components/linux", Component)
+    selected = dict.fromkeys(MANDATORY + (profile.components if profile else [])
+                             + recipe.customization.components)
+    packages = []
+    for identifier in selected:
+        component = lookup(components, identifier, "component")
+        if recipe.adapter not in component.supported_adapters:
+            raise ValueError(f"Component {identifier} does not support {recipe.adapter}")
+        packages.extend(component.packages)
+        selected[identifier] = component.version
+    packages.extend(profile.packages if profile else [])
+    packages.extend(recipe.customization.packages)
+    merged = {}
+    for package in packages:
+        name, _, version = package.partition("=")
+        name = name.removesuffix(":amd64")
+        old = merged.get(name)
+        if old and "=" in old and version and old.split("=", 1)[1] != version:
+            raise ValueError(f"Conflicting package versions for {name}")
+        if not old or version:
+            merged[name] = package
+
+    local = {}
+    for item in recipe.customization.local_packages:
+        item = LocalPackage(path=item) if isinstance(item, str) else item
+        path = input_path(root, item.path, ("inputs/packages",), (".deb",))
+        ref = path.relative_to(root).as_posix()
+        if ref in local and local[ref].sha256 != item.sha256:
+            raise ValueError(f"Conflicting checksums for {ref}")
+        local[ref] = LocalPackage(path=ref, sha256=item.sha256)
+    if recipe.resolved and (
+        recipe.resolved.components != selected
+        or recipe.resolved.packages != list(merged.values())
+        or recipe.resolved.profile_version != (profile.version if profile else None)
+        or recipe.resolved.source_sha256 != metadata["sha256"]
+        or metadata.get("format", recipe.resolved.source_format) != recipe.resolved.source_format
+    ):
+        raise ValueError("Saved recipe inputs differ from its resolved build. Review the updated definitions.")
+    return Plan(recipe, metadata, list(merged.values()), selected,
+                profile.version if profile else None, list(local.values()))

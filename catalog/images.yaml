@@ -1,0 +1,11 @@
+allowed_https_hosts:
+  - cloud-images.ubuntu.com
+images:
+  ubuntu-24.04-amd64:
+    adapter: ubuntu-24.04
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+    sha256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
