@@ -1,0 +1,24 @@
+#cloud-config
+autoinstall:
+  version: 1
+  refresh-installer:
+    update: false
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  source:
+    id: ubuntu-server-minimal
+  identity:
+    hostname: factory-build
+    username: factory-build
+    password: "!"
+  storage:
+    layout:
+      name: direct
+  ssh:
+    install-server: true
+    allow-pw: false
+    authorized-keys:
+      - ${public_key}
+  late-commands:
+    - curtin in-target -- sh -c 'printf "factory-build ALL=(ALL) NOPASSWD:ALL\n" > /etc/sudoers.d/91-image-factory && chmod 0440 /etc/sudoers.d/91-image-factory'

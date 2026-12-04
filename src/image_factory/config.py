@@ -1,4 +1,4 @@
-"""Read and resolve reviewed Ubuntu build recipes."""
+"""Read and resolve reviewed image build recipes."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +14,13 @@ Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 Package = Annotated[str, StringConstraints(
     pattern=r"^[a-z0-9][a-z0-9+.-]*(?::amd64)?(?:=[a-zA-Z0-9][a-zA-Z0-9.+:~\-]*)?$"
 )]
-Adapter = Literal["ubuntu-24.04"]
+Adapter = Literal["ubuntu-24.04", "windows-server-2022"]
 DiskFormat = Literal["qcow2", "raw"]
+SourceKind = Literal["disk", "iso"]
+SourceFormat = Literal["qcow2", "raw", "iso"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
+WINDOWS = "windows-server-2022"
+WINDOWS_COMPONENTS = ["virtio", "cloudbase-init", "qemu-guest-agent"]
 
 
 class UniqueLoader(yaml.SafeLoader):
@@ -47,20 +51,32 @@ class CatalogSource(StrictModel):
 class LocalSource(StrictModel):
     type: Literal["local"]
     path: str
-    kind: Literal["disk"]
+    kind: SourceKind
     sha256: Digest | None = None
 
 
 class URLSource(StrictModel):
     type: Literal["url"]
     url: str
-    kind: Literal["disk"]
+    kind: SourceKind
     sha256: Digest
 
 
 class LocalPackage(StrictModel):
     path: str
     sha256: Digest | None = None
+
+
+class ApprovedFile(StrictModel):
+    path: str
+    sha256: Digest
+
+
+class WindowsOptions(StrictModel):
+    image_index: StrictInt = Field(ge=1, le=64)
+    edition: Literal["ServerStandard", "ServerStandardEval"]
+    virtio_iso: ApprovedFile
+    cloudbase_init_msi: ApprovedFile
 
 
 class Customization(StrictModel):
@@ -95,6 +111,7 @@ class Recipe(StrictModel):
     build: Resources = Field(default_factory=Resources)
     output: Output = Field(default_factory=Output)
     validation: Validation = Field(default_factory=Validation)
+    windows: WindowsOptions | None = None
     resolved: "Resolution | None" = None
 
     @field_validator("schema_version", mode="before")
@@ -106,7 +123,7 @@ class Recipe(StrictModel):
 
 
 class Resolution(StrictModel):
-    source_format: DiskFormat
+    source_format: SourceFormat
     source_sha256: Digest
     architecture: Literal["amd64"] = "amd64"
     firmware: Literal["bios"] = "bios"
@@ -118,8 +135,8 @@ class Resolution(StrictModel):
 
 class CatalogEntry(StrictModel):
     adapter: Adapter
-    kind: Literal["disk"]
-    format: DiskFormat
+    kind: SourceKind
+    format: SourceFormat
     architecture: Literal["amd64"]
     firmware: Literal["bios"]
     url: str
@@ -216,27 +233,59 @@ def resolve(root, recipe):
         entry = lookup(reviewed.images, source.id, "image")
         if source.sha256 and source.sha256 != entry.sha256:
             raise ValueError("Catalog source checksum changed. Review the catalog entry before rebuilding.")
+        if entry.adapter != recipe.adapter:
+            raise ValueError("Catalog image is incompatible with the recipe adapter")
         check_url(entry.url, reviewed.allowed_https_hosts)
         metadata.update(entry.model_dump(), id=source.id)
     elif isinstance(source, URLSource):
         check_url(source.url, reviewed.allowed_https_hosts)
-        metadata.update(url=source.url, sha256=source.sha256)
+        metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
     else:
-        path = input_path(root, source.path, ("inputs/images", "outputs"), (".img", ".qcow2", ".raw"))
+        if source.kind == "iso":
+            path = input_path(root, source.path, ("inputs/images",), (".iso",))
+        else:
+            path = input_path(root, source.path, ("inputs/images", "outputs"), (".img", ".qcow2", ".raw"))
         if path.is_relative_to(root / "outputs"):
             from .artifacts import released_image
-            _, image = released_image(path.parent, require_validated=True)
+            manifest, image = released_image(path.parent, require_validated=True)
+            if manifest["source"]["adapter"] != recipe.adapter:
+                raise ValueError("Previous output is incompatible with the recipe adapter")
             if image != path:
                 raise ValueError("Select the published image file from a completed output")
-        metadata.update(path=path.relative_to(root).as_posix(), sha256=source.sha256)
+        metadata.update(kind=source.kind, path=path.relative_to(root).as_posix(), sha256=source.sha256)
+
+    windows = recipe.adapter == WINDOWS
+    if windows:
+        if not isinstance(source, LocalSource) or source.kind != "iso" or recipe.windows is None:
+            raise ValueError("Windows Server requires a local installation ISO and approved Windows media settings")
+        if recipe.build.memory_mb < 4096 or recipe.build.disk_size_gib < 32:
+            raise ValueError("Windows Server requires at least 4096 MiB RAM and 32 GiB disk")
+        if recipe.customization.packages or recipe.customization.update_os:
+            raise ValueError("Use approved local MSIs for Windows customization")
+        if not recipe.validation.boot_test:
+            raise ValueError("Windows requires fresh boot validation")
+        for media, suffix in ((recipe.windows.virtio_iso, ".iso"),
+                              (recipe.windows.cloudbase_init_msi, ".msi")):
+            media.path = input_path(root, media.path, ("inputs/windows",), (suffix,)).relative_to(root).as_posix()
+    elif recipe.windows is not None:
+        raise ValueError("Windows media settings require the Windows Server adapter")
+
+    if metadata["kind"] == "iso":
+        metadata["format"] = "iso"
+        if not windows and (recipe.build.memory_mb < 3072 or recipe.build.disk_size_gib < 12):
+            raise ValueError("Ubuntu ISO installation requires at least 3072 MiB of RAM and 12 GiB of disk")
+        if metadata.get("sha256") is None:
+            raise ValueError("Specify the approved SHA-256 checksum for installation media")
 
     profile = None
     if recipe.profile:
         profile = lookup(presets(root / "profiles", Profile), recipe.profile, "profile")
         if recipe.adapter not in profile.supported_adapters:
             raise ValueError(f"Profile {profile.id} does not support {recipe.adapter}")
-    components = presets(root / "components/linux", Component)
-    selected = dict.fromkeys(MANDATORY + (profile.components if profile else [])
+    family = "windows" if windows else "linux"
+    components = presets(root / "components" / family, Component)
+    required = WINDOWS_COMPONENTS if windows else MANDATORY
+    selected = dict.fromkeys(required + (profile.components if profile else [])
                              + recipe.customization.components)
     packages = []
     for identifier in selected:
@@ -260,7 +309,9 @@ def resolve(root, recipe):
     local = {}
     for item in recipe.customization.local_packages:
         item = LocalPackage(path=item) if isinstance(item, str) else item
-        path = input_path(root, item.path, ("inputs/packages",), (".deb",))
+        if windows and not item.sha256:
+            raise ValueError("Each Windows MSI requires an approved SHA-256 checksum")
+        path = input_path(root, item.path, ("inputs/packages",), (".msi" if windows else ".deb",))
         ref = path.relative_to(root).as_posix()
         if ref in local and local[ref].sha256 != item.sha256:
             raise ValueError(f"Conflicting checksums for {ref}")

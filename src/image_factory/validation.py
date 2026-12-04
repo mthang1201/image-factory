@@ -98,17 +98,21 @@ def boot(image, directory, disk_format, packages, firmware):
             raise ValueError("Invalid machine ID or SSH host fingerprint")
         return {"instance_id": instance, "machine_id": machine, "host_key": host_key}
     finally:
-        if vm.poll() is None:
-            vm.terminate()
-            try:
-                vm.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                vm.kill()
-                vm.wait()
+        stop_vm(vm)
+
+
+def stop_vm(vm):
+    if vm.poll() is None:
+        vm.terminate()
+        try:
+            vm.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            vm.kill()
+            vm.wait()
 
 
 def validate(image, disk_format, size, *, boot_test=True, packages=(), expected_digest=None,
-             scratch=None, firmware=None):
+             scratch=None, firmware=None, boot_guest=None, identity_fields=("machine_id", "host_key")):
     check_disk(disk_info(image), disk_format, size)
     if disk_format == "qcow2":
         subprocess.run(["qemu-img", "check", "-q", "-f", disk_format, image], check=True)
@@ -121,8 +125,8 @@ def validate(image, disk_format, size, *, boot_test=True, packages=(), expected_
     clones = []
     for _ in range(2):
         with tempfile.TemporaryDirectory(dir=scratch or image.parent) as directory:
-            clones.append(boot(image, Path(directory), disk_format, packages, firmware))
-    for field in ("machine_id", "host_key"):
+            clones.append((boot_guest or boot)(image, Path(directory), disk_format, packages, firmware))
+    for field in identity_fields:
         if clones[0][field] == clones[1][field]:
             raise ValueError(f"Clones share the same {field}")
     if sha256(image) != original:

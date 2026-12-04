@@ -1,4 +1,4 @@
-"""Operator commands for planning, building, and validating Ubuntu images."""
+"""Operator commands for planning, building, and validating VM images."""
 
 from functools import wraps
 import json
@@ -15,8 +15,8 @@ import yaml
 
 from .artifacts import lock, output_path, released_image
 from .config import Component, Profile, Recipe, catalog, load_yaml, presets, resolve
-from .engine import GIB, cancellation, doctor as check_host, resources, run_build
-from .validation import check_disk, disk_info, validate as check_image
+from .engine import GIB, cancellation, doctor as check_host, resources, run_build, verify_artifact
+from .validation import check_disk, disk_info
 
 
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False, help=__doc__)
@@ -60,14 +60,15 @@ def discover(project, folder, suffixes):
 
 
 def local_images(project):
-    return discover(project, "inputs/images", {".img", ".qcow2", ".raw"})
+    return discover(project, "inputs/images", {".img", ".qcow2", ".raw", ".iso"})
 
 
-def previous_images(project):
+def previous_images(project, adapter=None):
     for path in discover(project, "outputs", {".qcow2", ".raw"}):
         try:
             manifest, image = released_image(path.parent)
-            if path == image and manifest["validation"] == "passed":
+            if (path == image and manifest["validation"] == "passed"
+                    and (adapter is None or manifest["source"]["adapter"] == adapter)):
                 yield path
         except (ValueError, OSError, KeyError):
             continue
@@ -90,7 +91,9 @@ def images():
     files = []
     for path in [*local_images(project), *previous_images(project)]:
         item = {"path": str(path.relative_to(project)), "bytes": path.stat().st_size}
-        if shutil.which("qemu-img"):
+        if path.suffix.lower() == ".iso":
+            item["format"] = "iso"
+        elif shutil.which("qemu-img"):
             try:
                 item["format"] = check_disk(disk_info(path))["format"]
             except (ValueError, subprocess.SubprocessError):
@@ -110,9 +113,9 @@ def profiles():
 @show.command()
 @command
 def components():
-    """List approved Ubuntu components."""
-    emit([value.model_dump() for value in
-          presets(root() / "components/linux", Component).values()])
+    """List approved components for each adapter."""
+    emit([value.model_dump() for family in ("linux", "windows") for value in
+          presets(root() / "components" / family, Component).values()])
 
 
 def read_recipe(file):
@@ -133,27 +136,34 @@ def guided(project):
     if mode == "Catalog":
         identifier = ask(questionary.select("Catalog image", choices=list(reviewed.images)))
         source = {"type": "catalog", "id": identifier}
+        kind = reviewed.images[identifier].kind
     elif mode == "HTTPS URL":
-        source = {"type": "url", "kind": "disk",
+        kind = ask(questionary.select("Source media", choices=["disk", "iso"]))
+        source = {"type": "url", "kind": kind,
                   "url": ask(questionary.text("Direct HTTPS URL")),
                   "sha256": ask(questionary.text("Trusted SHA-256 checksum"))}
     else:
         previous = mode == "Previous validated output"
         choices = [str(path.relative_to(project)) for path in
-                   (previous_images(project) if previous else local_images(project))]
+                   (previous_images(project, "ubuntu-24.04") if previous else local_images(project))]
         if choices:
             if not previous:
                 choices.append("Enter path")
-            path = ask(questionary.select("Disk image", choices=choices))
+            path = ask(questionary.select("Source image", choices=choices))
         elif previous:
             raise ValueError("No previous validated outputs found")
         else:
             path = "Enter path"
         if path == "Enter path":
-            path = ask(questionary.text("Disk path under inputs/images/"))
-        source = {"type": "local", "kind": "disk", "path": path}
+            path = ask(questionary.text("Image path under inputs/images/"))
+        kind = "iso" if Path(path).suffix.lower() == ".iso" else "disk"
+        source = {"type": "local", "kind": kind, "path": path}
+        if kind == "iso":
+            source["sha256"] = ask(questionary.text("Trusted SHA-256 checksum"))
 
-    profile = ask(questionary.select("Profile", choices=list(presets(project / "profiles", Profile)),
+    choices = [item.id for item in presets(project / "profiles", Profile).values()
+               if "ubuntu-24.04" in item.supported_adapters]
+    profile = ask(questionary.select("Profile", choices=choices,
                                      default="developer"))
     identifiers = list(presets(project / "components/linux", Component))
     selected = ask(questionary.checkbox("Additional components", choices=identifiers)) if identifiers else []
@@ -169,8 +179,8 @@ def guided(project):
         "version": ask(questionary.text("Image version", default="1.0.0")),
         "output": {"format": ask(questionary.select("Output format", choices=["qcow2", "raw"]))},
         "build": {"cpus": int(ask(questionary.text("vCPUs", default="2"))),
-                  "memory_mb": int(ask(questionary.text("RAM (MiB)", default="1536"))),
-                  "disk_size_gib": int(ask(questionary.text("Disk size (GiB)", default="8")))},
+                  "memory_mb": int(ask(questionary.text("RAM (MiB)", default="3072" if kind == "iso" else "1536"))),
+                  "disk_size_gib": int(ask(questionary.text("Disk size (GiB)", default="14" if kind == "iso" else "8")))},
     })
 
 
@@ -227,8 +237,12 @@ def validate(output: Path):
     artifact = manifest["artifact"]
     host = check_host()
     with cancellation(), lock(project):
-        resources(project, 2, 1536, (artifact["virtual_size"] + GIB - 1) // GIB)
-        emit(check_image(image, artifact["format"], artifact["virtual_size"],
-                         packages=[f"{key}={value}" for key, value in manifest["installed_packages"].items()],
-                         expected_digest=artifact["sha256"], scratch=project / "work",
-                         firmware=host["tools"]["firmware"]["path"]))
+        windows = manifest.get("windows")
+        runtime = windows or {"cpus": 2, "memory_mb": 1536}
+        resources(project, runtime["cpus"], runtime["memory_mb"],
+                  (artifact["virtual_size"] + GIB - 1) // GIB)
+        emit(verify_artifact(
+            project, image, artifact["format"], artifact["virtual_size"],
+            installed=manifest["installed_packages"], expected_digest=artifact["sha256"],
+            scratch=project / "work", firmware=host["tools"]["firmware"]["path"], windows=windows,
+        ))

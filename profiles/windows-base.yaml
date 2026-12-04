@@ -1,0 +1,4 @@
+id: windows-base
+version: 1
+supported_adapters: [windows-server-2022]
+components: [virtio, cloudbase-init, qemu-guest-agent]

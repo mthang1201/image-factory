@@ -1,6 +1,6 @@
 # Image Factory
 
-Image Factory builds standalone Ubuntu 24.04 amd64 VM disks with Packer and QEMU/KVM. Use a YAML recipe or the interactive prompts to produce a QCOW2 or RAW disk with packages, checksums, and provenance. The adapter uses SeaBIOS, a VirtIO disk and NIC, and cloud-init NoCloud with temporary SSH access.
+Image Factory builds standalone Ubuntu 24.04 amd64 VM disks with Packer and QEMU/KVM from a cloud disk or a server installation ISO. Use a YAML recipe or the interactive prompts to produce a QCOW2 or RAW disk with packages, checksums, and provenance. The adapter uses SeaBIOS, a VirtIO disk and NIC, and cloud-init NoCloud with temporary SSH access.
 
 ## Install
 
@@ -56,6 +56,51 @@ output:
 
 Each local DEB can use a mapping with `path` and `sha256`. The guest's APT repositories supply dependencies.
 
+## Install Ubuntu from ISO
+
+Use the [Ubuntu Server recipe](examples/ubuntu-server-iso.yaml) to start from the catalog ISO and run an unattended installation.
+
+~~~bash
+image-factory plan -f examples/ubuntu-server-iso.yaml
+image-factory build -f examples/ubuntu-server-iso.yaml
+~~~
+
+For a local copy of the Ubuntu 24.04 Server amd64 installation ISO, use `source.type: local`, `source.kind: iso`, a path under `inputs/images/`, and the publisher's SHA-256. Allocate at least 3072 MiB RAM and 12 GiB of virtual disk.
+
+## Windows Server 2022 ISO preview
+
+The recipe interface is available as a preview. Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` on the build host. The build requires at least 4096 MiB of RAM, a 32 GiB virtual disk, and space for staging and validation.
+
+Create a recipe using the structure below. Replace each digest placeholder with the corresponding approved SHA-256. Set `image_index` to the Standard Desktop Experience image index on your ISO. For authorized evaluation media, use `ServerStandardEval` as the edition.
+
+~~~yaml
+schema_version: 1
+name: windows-server
+version: 1.0.0
+adapter: windows-server-2022
+profile: windows-base
+source:
+  type: local
+  kind: iso
+  path: inputs/images/windows-server-2022.iso
+  sha256: "<installation-iso-sha256>"
+windows:
+  edition: ServerStandard
+  image_index: 2
+  virtio_iso:
+    path: inputs/windows/virtio-win.iso
+    sha256: "<driver-iso-sha256>"
+  cloudbase_init_msi:
+    path: inputs/windows/cloudbase-init.msi
+    sha256: "<cloudbase-init-msi-sha256>"
+build:
+  cpus: 2
+  memory_mb: 4096
+  disk_size_gib: 32
+~~~
+
+For optional MSI installations, add entries with `path` under `inputs/packages/` and `sha256` under `customization.local_packages`. Use packages that support unattended install and a deferred reboot. Run `image-factory plan -f windows.yaml` and `image-factory build -f windows.yaml`. Windows outputs require successful boot validation.
+
 ## Results and repeat builds
 
 Completed outputs live in `outputs/<name>/<version>/<build-id>/`. Each directory includes the disk, `checksum.sha256`, a resolved `recipe.yaml`, the factory and Packer manifests, `validation.json`, `status.json`, and `build.log`. The factory manifest records source and template digests, component revisions, installed package versions, tool versions, and disk geometry. Keep the disk and its checksum together when copying an image.
@@ -66,7 +111,7 @@ image-factory validate "$output"
 image-factory rebuild "$output/recipe.yaml"
 ~~~
 
-Replace `<build-id>` with the ID printed by the build. Validation checks disk integrity and confirms that the image boots and initializes successfully. A recipe with `validation.boot_test: false` produces an `unvalidated` result after disk checks. A subsequent `validate` prints a new report and preserves the original records.
+Replace `<build-id>` with the ID printed by the build. Validation checks disk integrity and confirms that the image boots and initializes successfully. An Ubuntu recipe with `validation.boot_test: false` produces an `unvalidated` result after disk checks. A subsequent `validate` prints a new report and preserves the original records.
 
 A rebuild creates a new output with pinned source and local package digests. The CLI checks the saved resolved package list and component and profile versions. Repository updates and guest timestamps can change the output checksum. Use package pins and repository snapshots when you need stronger reproducibility.
 

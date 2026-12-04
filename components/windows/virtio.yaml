@@ -1,0 +1,3 @@
+id: virtio
+version: 1
+supported_adapters: [windows-server-2022]

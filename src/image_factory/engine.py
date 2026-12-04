@@ -1,6 +1,7 @@
 """Execute the native Packer build and validate its result before release."""
 
 from contextlib import contextmanager, suppress
+from functools import partial
 import fcntl
 import json
 import os
@@ -16,8 +17,9 @@ import uuid
 import yaml
 
 from .artifacts import directory, lock, released_image, timestamp, write_json
-from .config import LocalSource, Resolution
+from .config import LocalSource, Resolution, WINDOWS
 from .validation import check_disk, disk_info, sha256, validate
+from .windows import boot_windows, prepare_windows
 
 
 GIB = 1024**3
@@ -87,18 +89,20 @@ def cancellation():
             signal.signal(sig, handler)
 
 
-def stream(args, log, *, env=None, cwd=None, inventory=None):
+def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace",
                           start_new_session=True, env=env, cwd=cwd) as child:
         try:
             for line in child.stdout:
+                if secret:
+                    line = line.replace(secret, "[REDACTED]")
                 print(line, end="", flush=True)
                 log.write(line)
                 log.flush()
                 if inventory is not None:
                     package = re.fullmatch(
-                        r"==> qemu\.noble: IMAGE_FACTORY_PACKAGE ([a-z0-9+.:\-]+) ([a-zA-Z0-9.+:~\-]+)",
+                        r"==> qemu\.(?:noble|windows): IMAGE_FACTORY_PACKAGE ([a-z0-9+.:\-]+) ([a-zA-Z0-9.+:~\-]+)",
                         line.strip(),
                     )
                     if package:
@@ -119,7 +123,7 @@ def stream(args, log, *, env=None, cwd=None, inventory=None):
                         with suppress(ProcessLookupError):
                             os.killpg(child.pid, signal.SIGKILL)
                         remaining, _ = child.communicate()
-                log.write(remaining)
+                log.write(remaining.replace(secret, "[REDACTED]") if secret else remaining)
                 log.flush()
             # Packer may exit before a guest or plugin in its process group.
             with suppress(ProcessLookupError):
@@ -130,7 +134,8 @@ def stream(args, log, *, env=None, cwd=None, inventory=None):
 
 
 def acquire(root, plan, scratch, log):
-    source = scratch / "source.img"
+    suffix = ".iso" if plan.source["kind"] == "iso" else ".img"
+    source = scratch / f"source{suffix}"
     expected = plan.source.get("sha256")
     original = None
     max_bytes = (plan.recipe.build.disk_size_gib + 1) * GIB
@@ -147,7 +152,7 @@ def acquire(root, plan, scratch, log):
         subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
                        check=True)
     else:
-        cached = directory(root / "cache") / f"{expected}.img"
+        cached = directory(root / "cache") / f"{expected}{suffix}"
         if (cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= max_bytes
                 and sha256(cached) == expected):
             shutil.copyfile(cached, source)
@@ -166,6 +171,17 @@ def acquire(root, plan, scratch, log):
     digest = sha256(source)
     if expected and digest != expected:
         raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
+    if plan.source["kind"] == "iso":
+        with source.open("rb") as media:
+            media.seek(16 * 2048)
+            descriptors = media.read(32 * 2048)
+            identifiers = {descriptors[offset + 1:offset + 6] for offset in range(0, len(descriptors), 2048)}
+            if b"CD001" not in identifiers and not (
+                b"BEA01" in identifiers and identifiers.intersection({b"NSR02", b"NSR03"})
+            ):
+                raise ValueError("Installation media must be an ISO 9660 or UDF optical image")
+        plan.source.update(format="iso", sha256=digest)
+        return source, original
     expected_format = plan.source.get("format")
     if plan.recipe.resolved:
         expected_format = plan.recipe.resolved.source_format
@@ -193,24 +209,25 @@ def prepare_inputs(root, plan, scratch):
     return inputs
 
 
-def packer_image(root, plan, work, scratch, source, inputs, log, inventory, firmware):
-    template = root / "templates/ubuntu-24.04/disk"
+def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware):
+    template = root / "templates" / plan.recipe.adapter / plan.source["kind"]
     variables = {
         "source_image": str(source), "source_sha256": plan.source["sha256"],
-        "work_dir": str(work), "inputs_dir": str(inputs), "firmware": firmware,
+        "work_dir": str(work), "firmware": firmware, **guest_vars,
         "output_format": plan.recipe.output.format, **plan.recipe.build.model_dump(),
     }
     var_file = scratch / "build.pkrvars.json"
     write_json(var_file, variables)
-    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "image-factory",
-                    "-f", work / "build_key"], check=True)
+    if plan.recipe.adapter != WINDOWS:
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "image-factory",
+                        "-f", work / "build_key"], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PACKER_LOG", "PKR_VAR_"))}
     env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(scratch))
     stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
     for command in ("validate", "build"):
         color = ["-color=false"] if command == "build" else []
         stream(["packer", command, *color, f"-var-file={var_file}", str(template)],
-               log, env=env, cwd=scratch, inventory=inventory)
+               log, env=env, cwd=scratch, inventory=inventory, secret=guest_vars.get("winrm_password"))
     manifest = json.loads((work / "packer-manifest.json").read_text())
     files = [Path(entry["name"]).resolve() for build in manifest["builds"] for entry in build["files"]]
     name = f"image.{plan.recipe.output.format}"
@@ -225,10 +242,27 @@ def packer_image(root, plan, work, scratch, source, inputs, log, inventory, firm
     return image
 
 
+def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmware,
+                    boot_test=True, expected_digest=None, windows=None):
+    options = {}
+    if windows is not None:
+        options = {
+            "boot_guest": partial(boot_windows, template=root / "templates" / WINDOWS / "iso",
+                                  settings=windows),
+            "identity_fields": ("hostname", "machine_sid"),
+        }
+    return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
+                    firmware=firmware, expected_digest=expected_digest,
+                    packages=[f"{key}={value}" for key, value in installed.items()], **options)
+
+
 def run_build(root, plan):
     host = doctor()
     recipe = plan.recipe
     firmware = host["tools"]["firmware"]["path"]
+    template = root / "templates" / recipe.adapter / plan.source["kind"]
+    windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus,
+               "memory_mb": recipe.build.memory_mb} if recipe.windows else None
     if any(character in str(root) for character in ",\r\n"):
         raise ValueError("Project path must not contain commas or line breaks")
     with cancellation(), lock(root):
@@ -253,7 +287,10 @@ def run_build(root, plan):
                 scratch = Path(temporary)
                 update("building")
                 source, original = acquire(root, plan, scratch, log)
-                inputs = prepare_inputs(root, plan, scratch)
+                if windows:
+                    guest_vars = prepare_windows(root, template, scratch, plan)
+                else:
+                    guest_vars = {"inputs_dir": str(prepare_inputs(root, plan, scratch))}
                 recipe.source.sha256 = plan.source["sha256"]
                 if isinstance(recipe.source, LocalSource):
                     recipe.source.path = plan.source["path"]
@@ -267,7 +304,7 @@ def run_build(root, plan):
                     recipe.model_dump(exclude_none=True, mode="json"), sort_keys=False))
                 inventory = {}
                 try:
-                    image = packer_image(root, plan, work, scratch, source, inputs, log, inventory, firmware)
+                    image = packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware)
                 finally:
                     for file in ("build_key", "build_key.pub"):
                         (work / file).unlink(missing_ok=True)
@@ -275,19 +312,26 @@ def run_build(root, plan):
                     raise ValueError("Original local source changed during the build")
                 source.unlink()
                 update("validating")
-                result = validate(image, recipe.output.format, recipe.build.disk_size_gib * GIB,
-                                  boot_test=recipe.validation.boot_test,
-                                  packages=[f"{key}={value}" for key, value in inventory.items()],
-                                  scratch=scratch, firmware=firmware)
-            template = root / "templates/ubuntu-24.04/disk"
+                result = verify_artifact(
+                    root, image, recipe.output.format, recipe.build.disk_size_gib * GIB,
+                    boot_test=recipe.validation.boot_test, installed=inventory,
+                    scratch=scratch, firmware=firmware, windows=windows,
+                )
+            template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
+            if plan.source["kind"] == "iso" and not windows:
+                disk_template = template.parent / "disk"
+                template_files.extend(disk_template / file for file in (
+                    "provision.sh", "finalize.sh", "defaults/packages",
+                ))
             write_json(work / "manifest.json", {
                 "schema_version": 1, "build_id": build_id, "started_at": started,
                 "finished_at": timestamp(), "host": host, "disk_model": "virtio",
                 "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
-                "template_files": {str(file.relative_to(template)): sha256(file)
-                                   for file in sorted(template.rglob("*")) if file.is_file()},
+                "template_files": {str(file.relative_to(template.parent)): sha256(file)
+                                   for file in template_files},
                 "source": plan.source, "components": plan.components,
                 "profile_version": plan.profile_version, "installed_packages": inventory,
+                **({"windows": windows} if windows else {}),
                 "validation": result["status"],
                 "artifact": {"path": image.name, "format": recipe.output.format,
                              "size_bytes": image.stat().st_size,

@@ -1,0 +1,12 @@
+schema_version: 1
+name: ubuntu-server
+version: 1.0.0
+source:
+  type: catalog
+  id: ubuntu-24.04-server-amd64-iso
+adapter: ubuntu-24.04
+profile: cloud-base
+build:
+  cpus: 2
+  memory_mb: 3072
+  disk_size_gib: 14
