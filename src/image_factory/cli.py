@@ -15,7 +15,8 @@ import yaml
 
 from .artifacts import lock, output_path, released_image
 from .config import Component, Profile, Recipe, catalog, load_yaml, presets, resolve
-from .engine import GIB, cancellation, doctor as check_host, resources, run_build, verify_artifact
+from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
+                     doctor as check_host, resources, run_build, verify_artifact)
 from .validation import check_disk, disk_info
 
 
@@ -239,8 +240,9 @@ def validate(output: Path):
     with cancellation(), lock(project):
         windows = manifest.get("windows")
         runtime = windows or {"cpus": 2, "memory_mb": 1536}
-        resources(project, runtime["cpus"], runtime["memory_mb"],
-                  (artifact["virtual_size"] + GIB - 1) // GIB)
+        requirements = {"required_disk_bytes": WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE} if windows else {}
+        resources(project / "work", runtime["cpus"], runtime["memory_mb"],
+                  (artifact["virtual_size"] + GIB - 1) // GIB, **requirements)
         emit(verify_artifact(
             project, image, artifact["format"], artifact["virtual_size"],
             installed=manifest["installed_packages"], expected_digest=artifact["sha256"],

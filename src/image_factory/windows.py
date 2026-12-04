@@ -22,7 +22,13 @@ def copy_approved(root, reference, target):
 
 
 def extract_virtio(iso, seed, inputs):
-    listing = subprocess.check_output(["isoinfo", "-J", "-i", iso, "-f"], text=True)
+    command = ["isoinfo", "-i", iso]
+    details = subprocess.check_output([*command, "-d"], text=True)
+    if "Rock Ridge signatures" in details:
+        command.append("-R")
+    elif "Joliet with" in details:
+        command.append("-J")
+    listing = subprocess.check_output([*command, "-f"], text=True)
     for source, target in DRIVERS.items():
         destination = seed / "drivers" / target
         destination.mkdir(parents=True)
@@ -33,17 +39,16 @@ def extract_virtio(iso, seed, inputs):
             if not item.startswith(prefix):
                 continue
             filename = PurePosixPath(item).name.split(";", 1)[0]
-            if re.fullmatch(r"[a-z0-9_.-]+\.(cat|dll|inf|sys)", filename):
+            if re.fullmatch(r"[a-z0-9_.-]+\.(cat|dll|exe|inf|sys)", filename):
                 files.append(filename)
                 with (destination / filename).open("wb") as output:
-                    subprocess.run(["isoinfo", "-J", "-i", iso, "-x", entry],
-                                   stdout=output, check=True)
+                    subprocess.run([*command, "-x", entry], stdout=output, check=True)
         if not {".cat", ".inf", ".sys"}.issubset({Path(name).suffix for name in files}):
             raise ValueError(f"VirtIO ISO must contain signed amd64 Server 2022 {source} drivers")
     for entry in listing.splitlines():
         if entry.casefold().split(";", 1)[0] == "/guest-agent/qemu-ga-x86_64.msi":
             with (inputs / "01-guest-agent.msi").open("wb") as output:
-                subprocess.run(["isoinfo", "-J", "-i", iso, "-x", entry], stdout=output, check=True)
+                subprocess.run([*command, "-x", entry], stdout=output, check=True)
             return
     raise ValueError("VirtIO ISO does not contain the x64 QEMU guest agent MSI")
 
@@ -74,7 +79,13 @@ def prepare_windows(root, template, scratch, plan):
     return {"seed_dir": str(seed), "inputs_dir": str(inputs), "winrm_password": password}
 
 
-def boot_windows(image, directory, disk_format, packages, firmware, *, template, settings):
+def boot_windows(image, directory, disk_format, packages, firmware, *, template, settings,
+                 disk_reserve, overlay_min):
+    if not shutil.which("prlimit"):
+        raise ValueError("Install prlimit to bound the Windows validation overlay")
+    overlay_limit = shutil.disk_usage(directory).free - disk_reserve
+    if overlay_limit < overlay_min:
+        raise ValueError("Insufficient disk for the Windows validation overlay and host reserve")
     identifier = str(uuid.uuid4())
     nonce = secrets.token_hex(16)
     data = directory / "openstack/latest"
@@ -92,6 +103,7 @@ def boot_windows(image, directory, disk_format, packages, firmware, *, template,
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", disk_format,
                     "-b", image, "overlay.qcow2"], cwd=directory, check=True)
     vm = subprocess.Popen([
+        "prlimit", f"--fsize={overlay_limit}:{overlay_limit}", "--",
         "qemu-system-x86_64", "-bios", firmware, "-machine", "pc,accel=kvm", "-cpu", "host",
         "-m", str(settings["memory_mb"]), "-smp", str(settings["cpus"]), "-boot", "c",
         "-display", "none", "-monitor", "none", "-serial", "file:guest.log",

@@ -23,6 +23,8 @@ from .windows import boot_windows, prepare_windows
 
 
 GIB = 1024**3
+WINDOWS_DISK_RESERVE = 6 * GIB
+WINDOWS_OVERLAY_MIN = GIB
 TOOLS = ("packer", "qemu-system-x86_64", "qemu-img", "genisoimage", "ssh", "ssh-keygen", "curl")
 
 
@@ -63,14 +65,32 @@ def doctor():
     return {"hostname": platform.node(), "tools": tools}
 
 
-def resources(path, cpus, memory_mb, disk_gib):
+def resources(path, cpus, memory_mb, disk_gib, *, required_disk_bytes=None):
     cpu_count = len(os.sched_getaffinity(0))
     available = next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
                      if line.startswith("MemAvailable:"))
     if max(cpus, 2) > cpu_count or (max(memory_mb, 1536) + 1024) * 1024 > int(available):
         raise ValueError("Insufficient available CPU or RAM for the guest and host reserve")
-    if shutil.disk_usage(path).free < (disk_gib * 3 + 2) * GIB:
-        raise ValueError("Insufficient free disk for source, working disk, and validation overlay")
+    if required_disk_bytes is None:
+        required_disk_bytes = (disk_gib * 3 + 2) * GIB
+    check_free_space(path, required_disk_bytes)
+
+
+def check_free_space(path, required):
+    available = shutil.disk_usage(path).free
+    if available < required:
+        raise ValueError(f"Insufficient free disk in {path}. Need {required / GIB:.1f} GiB, "
+                         f"have {available / GIB:.1f} GiB.")
+
+
+def windows_build_space(root, plan):
+    settings = plan.recipe.windows
+    files = [plan.source["path"], settings.cloudbase_init_msi.path,
+             *(item.path for item in plan.local_packages)]
+    # Driver extraction and creation of the seed CD can temporarily duplicate the driver data.
+    media_bytes = sum((root / path).stat().st_size for path in files)
+    media_bytes += 2 * (root / settings.virtio_iso.path).stat().st_size
+    return plan.recipe.build.disk_size_gib * GIB + media_bytes + WINDOWS_DISK_RESERVE
 
 
 @contextmanager
@@ -246,9 +266,11 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
                     boot_test=True, expected_digest=None, windows=None):
     options = {}
     if windows is not None:
+        check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE)
         options = {
             "boot_guest": partial(boot_windows, template=root / "templates" / WINDOWS / "iso",
-                                  settings=windows),
+                                  settings=windows, disk_reserve=WINDOWS_DISK_RESERVE,
+                                  overlay_min=WINDOWS_OVERLAY_MIN),
             "identity_fields": ("hostname", "machine_sid"),
         }
     return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
@@ -266,11 +288,13 @@ def run_build(root, plan):
     if any(character in str(root) for character in ",\r\n"):
         raise ValueError("Project path must not contain commas or line breaks")
     with cancellation(), lock(root):
-        resources(root, recipe.build.cpus, recipe.build.memory_mb, recipe.build.disk_size_gib)
         output = directory(root / "outputs" / recipe.name / recipe.version)
         work_root = directory(root / "work")
         if output.stat().st_dev != work_root.stat().st_dev:
             raise ValueError("work/ and outputs/ must share a filesystem")
+        requirements = {"required_disk_bytes": windows_build_space(root, plan)} if windows else {}
+        resources(work_root, recipe.build.cpus, recipe.build.memory_mb,
+                  recipe.build.disk_size_gib, **requirements)
         build_id = uuid.uuid4().hex
         work = work_root / build_id
         work.mkdir(mode=0o700)
@@ -310,13 +334,12 @@ def run_build(root, plan):
                         (work / file).unlink(missing_ok=True)
                 if original and sha256(original) != plan.source["sha256"]:
                     raise ValueError("Original local source changed during the build")
-                source.unlink()
-                update("validating")
-                result = verify_artifact(
-                    root, image, recipe.output.format, recipe.build.disk_size_gib * GIB,
-                    boot_test=recipe.validation.boot_test, installed=inventory,
-                    scratch=scratch, firmware=firmware, windows=windows,
-                )
+            update("validating")
+            result = verify_artifact(
+                root, image, recipe.output.format, recipe.build.disk_size_gib * GIB,
+                boot_test=recipe.validation.boot_test, installed=inventory,
+                scratch=work, firmware=firmware, windows=windows,
+            )
             template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
             if plan.source["kind"] == "iso" and not windows:
                 disk_template = template.parent / "disk"

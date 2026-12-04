@@ -69,7 +69,7 @@ For a local copy of the Ubuntu 24.04 Server amd64 installation ISO, use `source.
 
 ## Windows Server 2022 ISO preview
 
-The recipe interface is available as a preview. Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` on the build host. The build requires at least 4096 MiB of RAM, a 32 GiB virtual disk, and space for staging and validation.
+The recipe interface is available as a preview. Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` and `prlimit` on the build host. The build requires at least 4096 MiB of RAM and a 32 GiB virtual disk. The CLI checks space for the guest disk and staged media before installation. It caps the disposable validation overlay to leave a host disk reserve.
 
 Create a recipe using the structure below. Replace each digest placeholder with the corresponding approved SHA-256. Set `image_index` to the Standard Desktop Experience image index on your ISO. For authorized evaluation media, use `ServerStandardEval` as the edition.
 

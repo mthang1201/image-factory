@@ -62,6 +62,7 @@ source "qemu" "windows" {
   iso_url          = var.source_image
   iso_checksum     = "sha256:${var.source_sha256}"
   format           = var.output_format
+  skip_compaction  = true
   disk_size        = "${var.disk_size_gib}G"
   output_directory = "${var.work_dir}/disk"
   vm_name          = "image.${var.output_format}"
@@ -79,6 +80,7 @@ source "qemu" "windows" {
   boot_wait        = "2s"
   boot_command     = ["<enter><wait><enter><wait><enter>"]
   qemuargs = [
+    ["-serial", "file:${var.work_dir}/installer.log"],
     ["-netdev", "user,id=user.0,restrict=on,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:5986"],
     ["-device", "virtio-net-pci,netdev=user.0"],
     ["-device", "virtio-serial-pci"],
