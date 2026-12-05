@@ -7,9 +7,6 @@ foreach ($driver in @('network', 'serial')) {
     }
 }
 
-$winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-Set-ItemProperty $winlogon AutoAdminLogon '0'
-Remove-ItemProperty $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
 Set-Service WinRM -StartupType Automatic
 Start-Service WinRM
 $cert = New-SelfSignedCertificate -DnsName 'image-factory' -CertStoreLocation Cert:\LocalMachine\My

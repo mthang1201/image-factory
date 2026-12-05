@@ -1,5 +1,13 @@
 $ErrorActionPreference = 'Stop'
 $root = 'C:\Windows\Temp\image-factory'
+$media = @(Get-Volume -FileSystemLabel IFSEED)
+if ($media.Count -ne 1 -or -not $media[0].DriveLetter) {
+    throw 'The approved provisioning CD is not mounted'
+}
+New-Item -ItemType Directory -Path $root -Force | Out-Null
+$payload = Join-Path ($media[0].DriveLetter + ':\') 'payload\*'
+Copy-Item -Path $payload -Destination $root
+
 $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $settings = Get-Content "$root\settings.json" -Raw | ConvertFrom-Json
 if ($os.CurrentBuildNumber -ne '20348' -or $os.EditionID -ne $settings.edition -or

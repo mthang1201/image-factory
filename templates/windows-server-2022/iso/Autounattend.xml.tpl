@@ -40,7 +40,7 @@
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <OOBE><HideEULAPage>true</HideEULAPage><HideOnlineAccountScreens>true</HideOnlineAccountScreens><ProtectYourPC>3</ProtectYourPC></OOBE>
       <UserAccounts><AdministratorPassword><Value>@PASSWORD@</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
-      <AutoLogon><Enabled>true</Enabled><Username>Administrator</Username><LogonCount>1</LogonCount>
+      <AutoLogon><Enabled>true</Enabled><Username>Administrator</Username><LogonCount>2</LogonCount>
         <Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password>
       </AutoLogon>
       <FirstLogonCommands><SynchronousCommand wcm:action="add">

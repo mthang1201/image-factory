@@ -37,5 +37,20 @@ stop_service_on_exit=false
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument (
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\Windows\Temp\image-factory\finalize.ps1'
 )
-Register-ScheduledTask -TaskName ImageFactoryFinalize -Action $action -User SYSTEM -RunLevel Highest -Force |
+# Sysprep requires an elevated local administrator session.
+$account = "$env:COMPUTERNAME\Administrator"
+$deadline = (Get-Date).AddMinutes(2)
+do {
+    $interactiveUser = (Get-CimInstance Win32_ComputerSystem).UserName
+    if ($interactiveUser -eq $account) { break }
+    Start-Sleep -Seconds 3
+} while ((Get-Date) -lt $deadline)
+if ($interactiveUser -ne $account) {
+    throw 'The temporary local administrator session did not start after restart'
+}
+$winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Set-ItemProperty $winlogon AutoAdminLogon '0'
+Remove-ItemProperty $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName ImageFactoryFinalize -Action $action -Principal $principal -Force |
     Out-Null

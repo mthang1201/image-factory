@@ -22,10 +22,6 @@ variable "source_sha256" {
   type = string
 }
 
-variable "inputs_dir" {
-  type = string
-}
-
 variable "firmware" {
   type    = string
   default = ""
@@ -106,15 +102,6 @@ source "qemu" "windows" {
 
 build {
   sources = ["source.qemu.windows"]
-
-  provisioner "powershell" {
-    inline = ["New-Item -ItemType Directory -Path C:/Windows/Temp/image-factory -Force | Out-Null"]
-  }
-
-  provisioner "file" {
-    source      = "${var.inputs_dir}/"
-    destination = "C:/Windows/Temp/image-factory/"
-  }
 
   provisioner "powershell" {
     script = "${path.root}/install.ps1"

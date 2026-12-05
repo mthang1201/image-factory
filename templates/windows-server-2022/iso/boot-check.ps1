@@ -12,11 +12,17 @@ try {
     $admin = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }
     $winlogon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     $winrm = Get-Service WinRM
-    if ($admin.Enabled -or $winlogon.AutoAdminLogon -eq '1' -or $winlogon.DefaultPassword -or
-        $winrm.Status -ne 'Stopped' -or $winrm.StartType -ne 'Disabled' -or
-        (Get-ScheduledTask -TaskName ImageFactoryFinalize -ErrorAction SilentlyContinue) -or
-        (Get-ChildItem Cert:\LocalMachine\My | Where-Object FriendlyName -EQ 'Temporary Image Factory WinRM')) {
-        throw 'Temporary build access survived generalization'
+    $remaining = @(
+        if ($admin.Enabled) { 'built-in Administrator is enabled' }
+        if ($winlogon.AutoAdminLogon -eq '1' -or $winlogon.DefaultPassword) { 'autologon is configured' }
+        if ($winrm.Status -ne 'Stopped' -or $winrm.StartType -ne 'Disabled') { 'WinRM is enabled' }
+        if (Get-ScheduledTask -TaskName ImageFactoryFinalize -ErrorAction SilentlyContinue) { 'finalizer task exists' }
+        if (Get-ChildItem Cert:\LocalMachine\My | Where-Object FriendlyName -EQ 'Temporary Image Factory WinRM') {
+            'temporary WinRM certificate exists'
+        }
+    )
+    if ($remaining.Count) {
+        throw ('Temporary build access survived generalization: ' + ($remaining -join ', '))
     }
     if ((Get-Service qemu-ga).Status -ne 'Running') {
         throw 'QEMU guest agent is not running'

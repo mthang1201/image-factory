@@ -85,11 +85,12 @@ def check_free_space(path, required):
 
 def windows_build_space(root, plan):
     settings = plan.recipe.windows
-    files = [plan.source["path"], settings.cloudbase_init_msi.path,
+    files = [settings.cloudbase_init_msi.path,
              *(item.path for item in plan.local_packages)]
-    # Driver extraction and creation of the seed CD can temporarily duplicate the driver data.
-    media_bytes = sum((root / path).stat().st_size for path in files)
-    media_bytes += 2 * (root / settings.virtio_iso.path).stat().st_size
+    # The staged payload and its copy in the seed CD can coexist.
+    media_bytes = (root / plan.source["path"]).stat().st_size
+    media_bytes += 2 * sum((root / path).stat().st_size
+                           for path in [*files, settings.virtio_iso.path])
     return plan.recipe.build.disk_size_gib * GIB + media_bytes + WINDOWS_DISK_RESERVE
 
 

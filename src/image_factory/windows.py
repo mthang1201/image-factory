@@ -59,9 +59,8 @@ def prepare_windows(root, template, scratch, plan):
     recipe = plan.recipe
     settings = recipe.windows
     seed = scratch / "windows-seed"
-    inputs = scratch / "inputs"
-    seed.mkdir()
-    inputs.mkdir()
+    inputs = seed / "payload"
+    inputs.mkdir(parents=True)
     iso = scratch / "virtio.iso"
     copy_approved(root, settings.virtio_iso, iso)
     extract_virtio(iso, seed, inputs)
@@ -76,7 +75,7 @@ def prepare_windows(root, template, scratch, plan):
     answer = (template / "Autounattend.xml.tpl").read_text()
     (seed / "Autounattend.xml").write_text(
         answer.replace("@PASSWORD@", password).replace("@INDEX@", str(settings.image_index)))
-    return {"seed_dir": str(seed), "inputs_dir": str(inputs), "winrm_password": password}
+    return {"seed_dir": str(seed), "winrm_password": password}
 
 
 def boot_windows(image, directory, disk_format, packages, firmware, *, template, settings,
