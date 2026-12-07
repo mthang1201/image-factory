@@ -1,4 +1,6 @@
 id: developer
+title: Developer
+description: Cloud base with Git and Python.
 version: 1
 supported_adapters: [ubuntu-24.04]
 components: [cloud-init, qemu-guest-agent]

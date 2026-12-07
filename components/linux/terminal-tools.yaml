@@ -1,0 +1,6 @@
+id: terminal-tools
+title: Terminal utilities
+description: Manage sessions, inspect processes, and work with JSON.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [tmux, htop, jq]

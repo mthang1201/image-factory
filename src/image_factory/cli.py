@@ -9,7 +9,6 @@ import subprocess
 import sys
 from typing import Annotated
 
-import questionary
 import typer
 import yaml
 
@@ -18,11 +17,14 @@ from .config import Component, Profile, Recipe, catalog, load_yaml, presets, res
 from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
                      doctor as check_host, resources, run_build, verify_artifact)
 from .validation import check_disk, disk_info
+from .discovery import local_images, previous_images
+from .wizard import guided
 
 
-app = typer.Typer(no_args_is_help=True, pretty_exceptions_enable=False, help=__doc__)
+app = typer.Typer(invoke_without_command=True, no_args_is_help=False,
+                  pretty_exceptions_enable=False, help=__doc__)
 show = typer.Typer(no_args_is_help=True)
-app.add_typer(show, name="list", help="List reviewed profiles, components, and image sources.")
+app.add_typer(show, name="list", help="List starting images, software presets, and add-ons.")
 RecipeFile = Annotated[Path, typer.Option("-f", "--file", help="Path to a YAML build recipe.")]
 
 
@@ -52,29 +54,6 @@ def emit(value):
     typer.echo(json.dumps(value, indent=2))
 
 
-def discover(project, folder, suffixes):
-    top = project / folder
-    if top.resolve() != top:
-        return []
-    return [path for path in sorted(top.rglob("*"))
-            if path.suffix.lower() in suffixes and path.is_file() and path.resolve() == path]
-
-
-def local_images(project):
-    return discover(project, "inputs/images", {".img", ".qcow2", ".raw", ".iso"})
-
-
-def previous_images(project, adapter=None):
-    for path in discover(project, "outputs", {".qcow2", ".raw"}):
-        try:
-            manifest, image = released_image(path.parent)
-            if (path == image and manifest["validation"] == "passed"
-                    and (adapter is None or manifest["source"]["adapter"] == adapter)):
-                yield path
-        except (ValueError, OSError, KeyError):
-            continue
-
-
 @app.command()
 @command
 def doctor():
@@ -100,7 +79,7 @@ def images():
             except (ValueError, subprocess.SubprocessError):
                 item["format"] = "unsupported"
         files.append(item)
-    emit({"catalog": {key: entry.model_dump() for key, entry in catalog(project).images.items()},
+    emit({"catalog": {key: entry.model_dump(exclude_none=True) for key, entry in catalog(project).images.items()},
           "local": files})
 
 
@@ -108,81 +87,19 @@ def images():
 @command
 def profiles():
     """List compatible profiles and package presets."""
-    emit([value.model_dump() for value in presets(root() / "profiles", Profile).values()])
+    emit([value.model_dump(exclude_none=True) for value in presets(root() / "profiles", Profile).values()])
 
 
 @show.command()
 @command
 def components():
     """List approved components for each adapter."""
-    emit([value.model_dump() for family in ("linux", "windows") for value in
+    emit([value.model_dump(exclude_none=True) for family in ("linux", "windows") for value in
           presets(root() / "components" / family, Component).values()])
 
 
 def read_recipe(file):
     return Recipe.model_validate(load_yaml(file))
-
-
-def ask(prompt):
-    answer = prompt.unsafe_ask()
-    if answer is None:
-        raise KeyboardInterrupt
-    return answer
-
-
-def guided(project):
-    reviewed = catalog(project)
-    mode = ask(questionary.select("Source type", choices=[
-        "Catalog", "Local file", "HTTPS URL", "Previous validated output"]))
-    if mode == "Catalog":
-        identifier = ask(questionary.select("Catalog image", choices=list(reviewed.images)))
-        source = {"type": "catalog", "id": identifier}
-        kind = reviewed.images[identifier].kind
-    elif mode == "HTTPS URL":
-        kind = ask(questionary.select("Source media", choices=["disk", "iso"]))
-        source = {"type": "url", "kind": kind,
-                  "url": ask(questionary.text("Direct HTTPS URL")),
-                  "sha256": ask(questionary.text("Trusted SHA-256 checksum"))}
-    else:
-        previous = mode == "Previous validated output"
-        choices = [str(path.relative_to(project)) for path in
-                   (previous_images(project, "ubuntu-24.04") if previous else local_images(project))]
-        if choices:
-            if not previous:
-                choices.append("Enter path")
-            path = ask(questionary.select("Source image", choices=choices))
-        elif previous:
-            raise ValueError("No previous validated outputs found")
-        else:
-            path = "Enter path"
-        if path == "Enter path":
-            path = ask(questionary.text("Image path under inputs/images/"))
-        kind = "iso" if Path(path).suffix.lower() == ".iso" else "disk"
-        source = {"type": "local", "kind": kind, "path": path}
-        if kind == "iso":
-            source["sha256"] = ask(questionary.text("Trusted SHA-256 checksum"))
-
-    choices = [item.id for item in presets(project / "profiles", Profile).values()
-               if "ubuntu-24.04" in item.supported_adapters]
-    profile = ask(questionary.select("Profile", choices=choices,
-                                     default="developer"))
-    identifiers = list(presets(project / "components/linux", Component))
-    selected = ask(questionary.checkbox("Additional components", choices=identifiers)) if identifiers else []
-    packages = ask(questionary.text("Additional APT packages (space-separated)")).split()
-    found = [str(path.relative_to(project))
-             for path in discover(project, "inputs/packages", {".deb"})]
-    local = ask(questionary.checkbox("Approved local DEBs", choices=found)) if found else []
-    return Recipe.model_validate({
-        "schema_version": 1, "source": source, "adapter": "ubuntu-24.04",
-        "profile": profile, "customization": {"components": selected, "packages": packages,
-                                             "local_packages": local},
-        "name": ask(questionary.text("Image name", default="ubuntu-custom")),
-        "version": ask(questionary.text("Image version", default="1.0.0")),
-        "output": {"format": ask(questionary.select("Output format", choices=["qcow2", "raw"]))},
-        "build": {"cpus": int(ask(questionary.text("vCPUs", default="2"))),
-                  "memory_mb": int(ask(questionary.text("RAM (MiB)", default="3072" if kind == "iso" else "1536"))),
-                  "disk_size_gib": int(ask(questionary.text("Disk size (GiB)", default="14" if kind == "iso" else "8")))},
-    })
 
 
 def show_plan(project, plan):
@@ -194,31 +111,44 @@ def show_plan(project, plan):
 @app.command()
 @command
 def plan(file: RecipeFile):
-    """Resolve a saved recipe without acquiring or booting the source."""
+    """Preview a saved recipe without downloading files or starting a VM."""
     project = root()
     show_plan(project, resolve(project, read_recipe(file)))
 
 
-def build_recipe(project, recipe, interactive=False):
-    resolved = resolve(project, recipe)
-    if interactive:
-        show_plan(project, resolved)
-        if not ask(questionary.confirm("Build this image?", default=False)):
-            raise KeyboardInterrupt
+def execute_plan(project, resolved):
     destination, result = run_build(project, resolved)
-    typer.echo(f"{result['status']}: {destination / ('image.' + recipe.output.format)}")
+    typer.echo(f"{result['status']}: {destination / ('image.' + resolved.recipe.output.format)}")
+
+
+@app.callback()
+@command
+def main(ctx: typer.Context):
+    if ctx.invoked_subcommand is None:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            interactive_build(root())
+        else:
+            typer.echo(ctx.get_help())
+
+
+def interactive_build(project):
+    resolved = guided(project)
+    if resolved is not None:
+        execute_plan(project, resolved)
 
 
 @app.command()
 @command
 def build(file: Annotated[Path | None, typer.Option("-f", "--file",
     help="Path to a YAML build recipe.")] = None):
-    """Build a saved recipe or start the interactive setup."""
+    """Set up an Ubuntu image interactively or build from a YAML recipe."""
     project = root()
-    if file is None and not sys.stdin.isatty():
-        raise ValueError("Pass --file with a recipe when running without a terminal")
-    recipe = read_recipe(file) if file else guided(project)
-    build_recipe(project, recipe, interactive=file is None)
+    if file is not None:
+        execute_plan(project, resolve(project, read_recipe(file)))
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError("Use --file with a YAML build recipe in a script or CI job")
+    interactive_build(project)
 
 
 @app.command()
@@ -226,7 +156,7 @@ def build(file: Annotated[Path | None, typer.Option("-f", "--file",
 def rebuild(file: Path):
     """Build a new image from a saved recipe."""
     project = root()
-    build_recipe(project, read_recipe(file))
+    execute_plan(project, resolve(project, read_recipe(file)))
 
 
 @app.command()

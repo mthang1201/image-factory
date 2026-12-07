@@ -1,0 +1,6 @@
+id: sqlite
+title: SQLite
+description: Query local database files from the terminal.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [sqlite3]

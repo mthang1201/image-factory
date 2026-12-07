@@ -27,9 +27,11 @@ image-factory plan -f examples/ubuntu-developer.yaml
 image-factory build -f examples/ubuntu-developer.yaml
 ~~~
 
-Run `image-factory build` on a terminal for the guided flow. It prompts for the source, profile, packages, components, name, version, resources, and output format. It shows the resolved plan before asking for confirmation. The guided and saved-recipe flows use the same build path.
+On a terminal, run `image-factory` or `image-factory build` to open the Ubuntu setup menu. Choose a starting image, then edit **Software**, **Image name and format**, or **Virtual machine settings** as needed. Use the arrow keys to move, Enter to choose, Space to toggle software, and Esc or **Back** to return. **Review and build** shows the packages, VM resources, and output path before you start. For scripts and Windows recipes, use `image-factory build -f recipe.yaml`.
 
-Start with the [developer example](examples/ubuntu-developer.yaml). The `cloud-base`, `developer`, and `custom` profiles all include cloud-init and the guest agent. Add the `docker` component to install Ubuntu's `docker.io` package. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
+Start with the [developer example](examples/ubuntu-developer.yaml). The `cloud-base`, `developer`, and `custom` profiles all include cloud-init and the guest agent. Under **Software**, select optional components such as Docker Engine, Python virtual environments, network diagnostics, or PostgreSQL. Run `image-factory list components` to see the component IDs and packages for YAML recipes. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
+
+The image catalog stores direct HTTPS links and SHA-256 checksums. Component entries store Ubuntu package names. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. APT fetches the selected Ubuntu packages and their dependencies inside the guest.
 
 The catalog pins Canonical's [Ubuntu Noble cloud image release 20261017](https://cloud-images.ubuntu.com/releases/noble/release-20261017/). Its digest was verified against Canonical's signed `SHA256SUMS`. To use a reviewed local disk, replace the example's source mapping.
 

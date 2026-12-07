@@ -1,0 +1,6 @@
+id: network-tools
+title: Network diagnostics
+description: Inspect connections, resolve DNS, and make HTTP requests.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [iproute2, bind9-dnsutils, curl]

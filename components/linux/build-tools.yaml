@@ -1,0 +1,6 @@
+id: build-tools
+title: C and C++ build tools
+description: Compile software with GCC, G++, and Make.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [build-essential]

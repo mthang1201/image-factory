@@ -1,0 +1,6 @@
+id: archive-tools
+title: Archive utilities
+description: Open ZIP archives and compress files with Zstandard.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [zip, unzip, zstd]

@@ -1,0 +1,6 @@
+id: postgresql
+title: PostgreSQL database server
+description: Install PostgreSQL and its command-line client.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [postgresql]

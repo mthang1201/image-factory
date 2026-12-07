@@ -1,0 +1,6 @@
+id: python-venv
+title: Python virtual environments
+description: Create isolated Python environments.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [python3-venv]

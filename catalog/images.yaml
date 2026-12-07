@@ -3,6 +3,8 @@ allowed_https_hosts:
   - releases.ubuntu.com
 images:
   ubuntu-24.04-amd64:
+    title: Ubuntu 24.04 LTS Cloud Image
+    description: Start from a preinstalled Ubuntu disk.
     adapter: ubuntu-24.04
     kind: disk
     format: qcow2
@@ -11,6 +13,8 @@ images:
     url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
     sha256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
   ubuntu-24.04-server-amd64-iso:
+    title: Ubuntu Server 24.04.4 LTS Installer
+    description: Install Ubuntu Server unattended from the official ISO.
     adapter: ubuntu-24.04
     kind: iso
     format: iso

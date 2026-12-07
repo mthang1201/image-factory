@@ -1,0 +1,347 @@
+"""Interactive Ubuntu build setup."""
+
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from pydantic import TypeAdapter
+import questionary
+import typer
+
+from .config import (
+    Component, Digest, MANDATORY, Package, Profile, Recipe, Slug,
+    catalog, check_url, input_path, presets, resolve,
+)
+from .discovery import discover, local_images, previous_images
+
+
+ADAPTER = "ubuntu-24.04"
+BACK = object()
+CHOICE = questionary.Choice
+STYLE = questionary.Style([
+    ("qmark", "fg:ansicyan bold"),
+    ("question", "bold"),
+    ("pointer", "fg:ansicyan bold"),
+    ("highlighted", "fg:ansicyan bold"),
+    ("selected", "fg:ansigreen"),
+    ("answer", "fg:ansicyan"),
+    ("instruction", "fg:ansibrightblack"),
+])
+
+
+def ask(prompt):
+    bindings = KeyBindings()
+
+    @bindings.add("escape", eager=True)
+    def go_back(event):
+        event.app.exit(result=BACK)
+
+    original = prompt.application.key_bindings
+    prompt.application.key_bindings = merge_key_bindings([original, bindings]) if original else bindings
+    answer = prompt.unsafe_ask()
+    if answer is None:
+        raise KeyboardInterrupt
+    return answer
+
+
+def select(label, choices, default=None, *, back=True):
+    options = [*choices, CHOICE("Back", BACK)] if back else choices
+    available = [item.value if isinstance(item, CHOICE) else item
+                 for item in options if not isinstance(item, CHOICE) or not item.disabled]
+    if default not in available:
+        default = None
+    return questionary.select(label, choices=options, default=default, style=STYLE,
+                              instruction="↑/↓ Move · Enter Select · Esc Back")
+
+
+def field(label, value="", hint="Esc Back", validate=None):
+    return questionary.text(label, default=str(value), instruction=hint,
+                            validate=validate, style=STYLE)
+
+
+def checklist(label, items, selected):
+    choices = [CHOICE(title, identifier, checked=identifier in selected, description=description)
+               for identifier, title, description in items]
+    return questionary.checkbox(label, choices=choices, style=STYLE,
+                                instruction="↑/↓ Move · Space Toggle · Enter Save · Esc Back")
+
+
+def valid_type(annotation, message):
+    adapter = TypeAdapter(annotation)
+
+    def validate(value):
+        try:
+            adapter.validate_python(value)
+        except ValueError:
+            return message
+        return True
+
+    return validate
+
+
+def valid_integer(minimum, maximum):
+    def validate(value):
+        try:
+            if minimum <= int(value) <= maximum:
+                return True
+        except ValueError:
+            pass
+        return f"Enter a whole number from {minimum} to {maximum}."
+
+    return validate
+
+
+def edit(previous, steps):
+    """Return a complete section, or the original settings when leaving it."""
+    draft = dict(previous)
+    index = 0
+    while index >= 0:
+        visible = steps(draft)
+        if index == len(visible):
+            return draft
+        key, make_prompt = visible[index]
+        answer = ask(make_prompt())
+        if answer is BACK:
+            index -= 1
+        else:
+            draft[key] = answer
+            index += 1
+    return previous
+
+
+class Setup:
+    def __init__(self, project):
+        self.project = project
+        reviewed = catalog(project)
+        self.images = {key: value for key, value in reviewed.images.items() if value.adapter == ADAPTER}
+        self.hosts = reviewed.allowed_https_hosts
+        self.profiles = {key: value for key, value in presets(project / "profiles", Profile).items()
+                         if ADAPTER in value.supported_adapters}
+        self.components = {key: value for key, value in presets(project / "components/linux", Component).items()
+                           if ADAPTER in value.supported_adapters}
+        self.source = {"mode": "catalog"}
+        self.software = {"profile": "developer", "components": [], "packages": "", "local_packages": []}
+        self.output = {"name": "ubuntu-custom", "version": "1.0.0", "format": "qcow2"}
+        self.resources = {}
+
+    def source_steps(self, draft):
+        local = [str(path.relative_to(self.project)) for path in local_images(self.project)]
+        previous = [str(path.relative_to(self.project)) for path in previous_images(self.project, ADAPTER)]
+        modes = [
+            CHOICE("Ubuntu catalog", "catalog", description="Choose an official Ubuntu disk or installer."),
+            CHOICE("Local file", "local", description="Use a disk or ISO from inputs/images/."),
+            CHOICE("Download URL", "url", description="Use an approved HTTPS URL with a SHA-256 checksum."),
+            CHOICE("Previous build", "previous", disabled=None if previous else "No validated Ubuntu builds",
+                   description="Use an image that already passed validation."),
+        ]
+        steps = [("mode", lambda: select("Choose a starting image", modes, draft["mode"]))]
+        mode = draft["mode"]
+        if mode == "catalog":
+            choices = [CHOICE(entry.title or key, key, description=entry.description)
+                       for key, entry in self.images.items()]
+            steps.append(("catalog_id", lambda: select("Ubuntu image", choices, draft.get("catalog_id"))))
+        elif mode == "url":
+            steps.extend([
+                ("url_kind", lambda: select("File type", [CHOICE("Bootable disk image", "disk"),
+                                                        CHOICE("Installation ISO", "iso")],
+                                            draft.get("url_kind", "disk"))),
+                ("url", lambda: field("Image download URL", draft.get("url", ""), validate=self.valid_url)),
+                ("url_sha256", lambda: self.checksum(draft.get("url_sha256", ""))),
+            ])
+        elif mode == "previous":
+            steps.append(("previous_path", lambda: select("Validated Ubuntu image", previous,
+                                                         draft.get("previous_path"))))
+        else:
+            local_choice = draft.get("local_choice")
+            if local:
+                choices = [*local, CHOICE("Enter a path", "manual")]
+                steps.append(("local_choice", lambda: select("Local image", choices, local_choice)))
+            if not local or local_choice == "manual":
+                steps.append(("local_path", lambda: field("Local disk or ISO path", draft.get("local_path", ""),
+                                                         "Under inputs/images/ · Esc Back", self.valid_local)))
+            if self.local_path(draft).lower().endswith(".iso"):
+                steps.append(("local_sha256", lambda: self.checksum(draft.get("local_sha256", ""))))
+        return steps
+
+    @staticmethod
+    def local_path(draft):
+        choice = draft.get("local_choice")
+        return choice if choice and choice != "manual" else draft.get("local_path", "")
+
+    def valid_url(self, value):
+        try:
+            check_url(value, self.hosts)
+        except ValueError:
+            return "Enter a direct HTTPS URL on a host approved in catalog/images.yaml."
+        return True
+
+    def valid_local(self, value):
+        try:
+            input_path(self.project, value, ("inputs/images",), (".img", ".qcow2", ".raw", ".iso"))
+        except (ValueError, OSError):
+            return "Choose an existing disk or ISO under inputs/images/ without symlinks."
+        return True
+
+    @staticmethod
+    def checksum(value):
+        return field("Source SHA-256", value, "64 lowercase hexadecimal characters · Esc Back",
+                     valid_type(Digest, "Enter the source's 64-character SHA-256 checksum."))
+
+    def selected_source(self):
+        data = self.source
+        mode = data["mode"]
+        if mode == "catalog" and data.get("catalog_id"):
+            return {"type": "catalog", "id": data["catalog_id"]}
+        if mode == "url" and data.get("url_sha256"):
+            return {"type": "url", "kind": data["url_kind"], "url": data["url"], "sha256": data["url_sha256"]}
+        if mode == "previous" and data.get("previous_path"):
+            return {"type": "local", "kind": "disk", "path": data["previous_path"]}
+        if mode == "local" and (path := self.local_path(data)):
+            result = {"type": "local", "kind": "iso" if path.lower().endswith(".iso") else "disk", "path": path}
+            if result["kind"] == "iso":
+                result["sha256"] = data["local_sha256"]
+            return result
+        return None
+
+    def source_label(self):
+        source = self.selected_source()
+        if source is None:
+            return "Choose an image"
+        if source["type"] == "catalog":
+            return self.images[source["id"]].title or source["id"]
+        return source.get("path") or source["url"]
+
+    def uses_iso(self):
+        source = self.selected_source()
+        if not source:
+            return False
+        return (self.images[source["id"]].kind == "iso" if source["type"] == "catalog"
+                else source["kind"] == "iso")
+
+    def software_steps(self, data):
+        choices = [CHOICE(item.title or item.id, item.id, description=item.description)
+                   for item in self.profiles.values()]
+        preset = self.profiles[data["profile"]]
+        included = set(MANDATORY) | set(preset.components)
+        add_ons = [(item.id, item.title or item.id, item.description or ", ".join(item.packages))
+                   for item in self.components.values() if item.id not in included]
+        steps = [("profile", lambda: select("Software preset", choices, data["profile"]))]
+        if add_ons:
+            steps.append(("components", lambda: checklist("Optional software", add_ons, data["components"])))
+        packages_valid = valid_type(list[Package], "Enter Ubuntu package names separated by spaces.")
+        steps.append(("packages", lambda: field("Extra APT packages", data["packages"],
+                                               "Separate names with spaces or leave blank · Esc Back",
+                                               lambda value: packages_valid(value.split()))))
+        local = [str(path.relative_to(self.project))
+                 for path in discover(self.project, "inputs/packages", {".deb"})]
+        if local:
+            steps.append(("local_packages", lambda: checklist("Local DEB packages",
+                         [(path, path, None) for path in local], data["local_packages"])))
+        return steps
+
+    def output_steps(self, data):
+        slug = valid_type(Slug, "Use lowercase letters, numbers, dots or hyphens.")
+        return [
+            ("name", lambda: field("Image name", data["name"], validate=slug)),
+            ("version", lambda: field("Image version", data["version"], validate=slug)),
+            ("format", lambda: select("Disk format", [
+                CHOICE("QCOW2", "qcow2", description="Sparse QEMU disk."),
+                CHOICE("RAW", "raw", description="Flat disk for tools that require RAW."),
+            ], data["format"])),
+        ]
+
+    def vm_settings(self):
+        defaults = {"cpus": 2, "memory_mb": 3072 if self.uses_iso() else 1536,
+                    "disk_size_gib": 14 if self.uses_iso() else 8}
+        return {**defaults, **self.resources}
+
+    def resource_steps(self, data):
+        settings = {**self.vm_settings(), **data}
+        fields = [
+            ("cpus", "Virtual CPUs", 1, 64),
+            ("memory_mb", "Memory (MiB)", 3072 if self.uses_iso() else 1024, 131072),
+            ("disk_size_gib", "Virtual disk size (GiB)", 12 if self.uses_iso() else 4, 1024),
+        ]
+        return [(key, lambda key=key, label=label, low=low, high=high:
+                 field(label, settings[key], validate=valid_integer(low, high)))
+                for key, label, low, high in fields]
+
+    def review(self):
+        source = self.selected_source()
+        if source is None:
+            typer.echo("Choose a starting image before reviewing.")
+            self.source = edit(self.source, self.source_steps)
+            return None
+        recipe = Recipe.model_validate({
+            "schema_version": 1,
+            "source": source,
+            "adapter": ADAPTER,
+            "profile": self.software["profile"],
+            "customization": {
+                "components": self.software["components"],
+                "packages": self.software["packages"].split(),
+                "local_packages": self.software["local_packages"],
+            },
+            "name": self.output["name"], "version": self.output["version"],
+            "output": {"format": self.output["format"]},
+            "build": {key: int(value) for key, value in self.vm_settings().items()},
+        })
+        plan = resolve(self.project, recipe)
+        vm = recipe.build
+        typer.secho("\nReview your image", bold=True, fg=typer.colors.CYAN)
+        rows = {
+            "Starting image": self.source_label(),
+            "Software preset": self.profiles[recipe.profile].title or recipe.profile,
+            "APT packages": ", ".join(plan.packages),
+            "Local packages": ", ".join(item.path for item in plan.local_packages) or "None",
+            "Virtual machine": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM · {vm.disk_size_gib} GiB disk",
+            "Output": f"outputs/{recipe.name}/{recipe.version}/<build-id>/image.{recipe.output.format}",
+            "Boot validation": "Required",
+        }
+        for label, value in rows.items():
+            typer.echo(f"  {label:<16}  {value}")
+        typer.echo()
+        answer = ask(select("Ready to build?", [
+            CHOICE("Back to setup", BACK),
+            CHOICE("Build image", "build", description="Fetch the selected source and install the chosen packages."),
+        ], default=BACK, back=False))
+        return plan if answer == "build" else None
+
+
+def guided(project):
+    setup = Setup(project)
+    typer.secho("\nImage Factory", fg=typer.colors.CYAN, bold=True)
+    typer.echo("Build an Ubuntu image. Choose a section to change its settings.\n")
+    sections = {
+        "source": ("source", setup.source_steps),
+        "software": ("software", setup.software_steps),
+        "output": ("output", setup.output_steps),
+        "vm": ("resources", setup.resource_steps),
+    }
+    while True:
+        profile = setup.profiles[setup.software["profile"]]
+        output = setup.output
+        vm = setup.vm_settings()
+        extra_count = len(setup.software["components"])
+        software = profile.title or profile.id
+        if extra_count:
+            software += f" · {extra_count} selected"
+        selected = ask(select("Build setup", [
+            CHOICE("Starting image", "source", description=setup.source_label()),
+            CHOICE("Software", "software", description=software),
+            CHOICE("Image name and format", "output",
+                   description=f"{output['name']} · {output['version']} · {output['format'].upper()}"),
+            CHOICE("Virtual machine settings", "vm",
+                   description=f"{vm['cpus']} vCPU · {vm['memory_mb']} MiB RAM · {vm['disk_size_gib']} GiB disk"),
+            CHOICE("Review and build", "review", description="Check the final settings before starting."),
+            CHOICE("Exit", BACK),
+        ], back=False))
+        if selected is BACK:
+            return None
+        if selected == "review":
+            try:
+                if (plan := setup.review()) is not None:
+                    return plan
+            except (ValueError, OSError) as error:
+                typer.secho(str(error), fg=typer.colors.RED, err=True)
+        else:
+            name, steps = sections[selected]
+            values = edit(getattr(setup, name), steps)
+            setattr(setup, name, values)

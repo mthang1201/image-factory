@@ -1,4 +1,6 @@
 id: cloud-base
+title: Cloud base
+description: Cloud-init and guest integration for cloud deployments.
 version: 1
 supported_adapters: [ubuntu-24.04]
 components: [cloud-init, qemu-guest-agent]

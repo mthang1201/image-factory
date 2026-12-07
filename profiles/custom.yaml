@@ -1,3 +1,5 @@
 id: custom
+title: Custom
+description: Start with the required integration packages and choose the rest.
 version: 1
 supported_adapters: [ubuntu-24.04]

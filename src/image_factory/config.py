@@ -134,6 +134,8 @@ class Resolution(StrictModel):
 
 
 class CatalogEntry(StrictModel):
+    title: str | None = None
+    description: str | None = None
     adapter: Adapter
     kind: SourceKind
     format: SourceFormat
@@ -150,6 +152,8 @@ class Catalog(StrictModel):
 
 class Component(StrictModel):
     id: Slug
+    title: str | None = None
+    description: str | None = None
     version: StrictInt = Field(ge=1)
     supported_adapters: list[Adapter]
     packages: list[Package] = Field(default_factory=list)
@@ -236,7 +240,7 @@ def resolve(root, recipe):
         if entry.adapter != recipe.adapter:
             raise ValueError("Catalog image is incompatible with the recipe adapter")
         check_url(entry.url, reviewed.allowed_https_hosts)
-        metadata.update(entry.model_dump(), id=source.id)
+        metadata.update(entry.model_dump(exclude={"title", "description"}), id=source.id)
     elif isinstance(source, URLSource):
         check_url(source.url, reviewed.allowed_https_hosts)
         metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
