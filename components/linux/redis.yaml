@@ -1,0 +1,7 @@
+id: redis
+title: Redis
+description: Install an in-memory data store and its command-line client.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [redis-server]
+rpm_packages: [redis]

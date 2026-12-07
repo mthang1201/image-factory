@@ -60,7 +60,8 @@ def checklist(label, items, selected):
     choices = [CHOICE(title, identifier, checked=identifier in selected, description=description)
                for identifier, title, description in items]
     return questionary.checkbox(label, choices=choices, style=STYLE,
-                                instruction="↑/↓ Move · Space Toggle · Enter Save · Esc Back")
+                                use_jk_keys=False, use_search_filter=True,
+                                instruction="Type to filter · ↑/↓ Move · Space Toggle · Enter Save · Esc Back")
 
 
 def valid_type(annotation, message):
@@ -254,7 +255,7 @@ class Setup:
                    for item in self.profiles.values()]
         preset = self.profiles[data["profile"]]
         included = set(MANDATORY) | set(preset.components)
-        add_ons = [(item.id, item.title or item.id, item.description or ", ".join(item.packages))
+        add_ons = [(item.id, item.title or item.id, item.description or ", ".join(item.packages_for(self.adapter)))
                    for item in self.components.values() if item.id not in included]
         steps = [("profile", lambda: select("Software preset", choices, data["profile"]))]
         if add_ons:

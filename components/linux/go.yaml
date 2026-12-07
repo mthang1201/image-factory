@@ -1,0 +1,7 @@
+id: go
+title: Go toolchain
+description: Compile Go programs and manage Go modules.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [golang-go]
+rpm_packages: [golang]

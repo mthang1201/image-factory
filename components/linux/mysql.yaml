@@ -1,0 +1,6 @@
+id: mysql
+title: MySQL Server
+description: Install the MySQL server and command-line client.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [mysql-server]

@@ -1,0 +1,6 @@
+id: docker-compose
+title: Docker Engine and Compose v2
+description: Run Docker containers and multi-service Compose applications.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [docker.io, docker-compose-v2]

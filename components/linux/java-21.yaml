@@ -1,0 +1,7 @@
+id: java-21
+title: OpenJDK 21
+description: Compile and run Java applications with the JDK.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [openjdk-21-jdk-headless]
+rpm_packages: [java-21-openjdk-devel]

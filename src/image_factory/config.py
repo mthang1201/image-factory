@@ -166,6 +166,12 @@ class Component(StrictModel):
     version: StrictInt = Field(ge=1)
     supported_adapters: list[Adapter]
     packages: list[Package] = Field(default_factory=list)
+    rpm_packages: list[Package] | None = None
+
+    def packages_for(self, adapter):
+        if adapter in RPM_DISTROS and self.rpm_packages is not None:
+            return self.rpm_packages
+        return self.packages
 
 
 class Profile(Component):
@@ -312,9 +318,10 @@ def resolve(root, recipe):
         component = lookup(components, identifier, "component")
         if recipe.adapter not in component.supported_adapters:
             raise ValueError(f"Component {identifier} does not support {recipe.adapter}")
-        packages.extend(component.packages)
+        packages.extend(component.packages_for(recipe.adapter))
         selected[identifier] = component.version
-    packages.extend(profile.packages if profile else [])
+    if profile:
+        packages.extend(profile.packages_for(recipe.adapter))
     packages.extend(recipe.customization.packages)
     merged = {}
     for package in packages:

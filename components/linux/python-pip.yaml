@@ -1,0 +1,7 @@
+id: python-pip
+title: Python pip
+description: Install pip for Python projects.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [python3-pip, python3-venv]
+rpm_packages: [python3-pip]

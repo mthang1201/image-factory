@@ -1,0 +1,6 @@
+id: ansible-core
+title: Ansible Core
+description: Run Ansible playbooks and manage hosts over SSH.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [ansible-core]

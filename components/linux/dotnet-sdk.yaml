@@ -1,0 +1,6 @@
+id: dotnet-sdk
+title: .NET 10 SDK
+description: Build and run .NET 10 applications.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [dotnet-sdk-10.0]

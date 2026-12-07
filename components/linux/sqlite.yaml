@@ -2,5 +2,6 @@ id: sqlite
 title: SQLite
 description: Query local database files from the terminal.
 version: 1
-supported_adapters: [ubuntu-24.04]
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
 packages: [sqlite3]
+rpm_packages: [sqlite]

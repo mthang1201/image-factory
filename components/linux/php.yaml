@@ -1,0 +1,6 @@
+id: php
+title: PHP CLI and PHP-FPM
+description: Run PHP scripts and serve PHP applications through FastCGI.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [php-cli, php-fpm]

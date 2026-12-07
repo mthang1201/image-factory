@@ -1,0 +1,6 @@
+id: nodejs
+title: Node.js and npm
+description: Run JavaScript on the server and manage project packages.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [nodejs, npm]
