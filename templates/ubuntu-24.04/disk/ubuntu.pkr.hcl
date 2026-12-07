@@ -10,7 +10,7 @@ packer {
 
 variable "source_image" {
   type        = string
-  description = "Absolute path to the verified Ubuntu Noble amd64 disk."
+  description = "Absolute path to the verified amd64 cloud disk."
 }
 
 variable "work_dir" {
@@ -29,6 +29,11 @@ variable "inputs_dir" {
 }
 
 variable "firmware" {
+  type    = string
+  default = ""
+}
+
+variable "rpm_distro" {
   type    = string
   default = ""
 }
@@ -110,7 +115,8 @@ build {
   }
 
   provisioner "shell" {
-    script = "${path.root}/provision.sh"
+    environment_vars = ["IMAGE_FACTORY_RPM_DISTRO=${var.rpm_distro}"]
+    script           = var.rpm_distro == "" ? "${path.root}/provision.sh" : "${path.root}/provision-rpm.sh"
   }
 
   post-processor "manifest" {

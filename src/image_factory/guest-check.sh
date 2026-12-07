@@ -13,7 +13,10 @@ if grep -qs factory-build /etc/sudoers.d/90-cloud-init-users ||
     echo "Build sudo rule or cloud-init instance survived generalization" >&2
     exit 1
 fi
-for key_file in /root/.ssh/authorized_keys /home/ubuntu/.ssh/authorized_keys; do
+distro=$4
+. /etc/os-release
+test "$ID" = "$distro"
+for key_file in /root/.ssh/authorized_keys "/home/$3/.ssh/authorized_keys"; do
     case "$key_file" in
         /root/*) expected_key= ;;
         *) expected_key=$2 ;;
@@ -27,15 +30,20 @@ for key_file in /root/.ssh/authorized_keys /home/ubuntu/.ssh/authorized_keys; do
         exit 1
     fi
 done
-shift 2
+shift 4
 for requested in cloud-init qemu-guest-agent "$@"; do
     package=${requested%%=*}
-    test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed
+    if test "$distro" = ubuntu; then
+        test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed
+        installed=$(dpkg-query -W -f='${Version}' "$package")
+    else
+        installed=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' -- "$package")
+    fi
     if test "${package%:amd64}" = docker.io; then
         systemctl is-active --quiet docker
     fi
     case "$requested" in
-        *=*) test "$(dpkg-query -W -f='${Version}' "$package")" = "${requested#*=}" ;;
+        *=*) printf '%s\n' "$installed" | grep -Fx -- "${requested#*=}" >/dev/null ;;
     esac
 done
 systemctl is-active --quiet qemu-guest-agent

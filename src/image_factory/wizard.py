@@ -1,4 +1,4 @@
-"""Interactive Ubuntu build setup."""
+"""Interactive Linux build setup."""
 
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from pydantic import TypeAdapter
@@ -6,7 +6,7 @@ import questionary
 import typer
 
 from .config import (
-    Component, Digest, MANDATORY, Package, Profile, Recipe, Slug,
+    Component, Digest, MANDATORY, Package, Profile, Recipe, RPM_DISTROS, Slug, WINDOWS,
     catalog, check_url, input_path, presets, resolve,
 )
 from .discovery import discover, local_images, previous_images
@@ -110,24 +110,57 @@ class Setup:
     def __init__(self, project):
         self.project = project
         reviewed = catalog(project)
-        self.images = {key: value for key, value in reviewed.images.items() if value.adapter == ADAPTER}
+        self.images = reviewed.images
+        self.guides = reviewed.guides
         self.hosts = reviewed.allowed_https_hosts
-        self.profiles = {key: value for key, value in presets(project / "profiles", Profile).items()
-                         if ADAPTER in value.supported_adapters}
-        self.components = {key: value for key, value in presets(project / "components/linux", Component).items()
-                           if ADAPTER in value.supported_adapters}
+        self.all_profiles = presets(project / "profiles", Profile)
+        self.all_components = presets(project / "components/linux", Component)
         self.source = {"mode": "catalog"}
-        self.software = {"profile": "developer", "components": [], "packages": "", "local_packages": []}
         self.output = {"name": "ubuntu-custom", "version": "1.0.0", "format": "qcow2"}
         self.resources = {}
+        self.set_software_defaults()
+
+    @property
+    def adapter(self):
+        if self.source["mode"] == "catalog" and self.source.get("catalog_id"):
+            return self.images[self.source["catalog_id"]].adapter
+        return ADAPTER
+
+    def set_software_defaults(self):
+        adapter = self.adapter
+        self.profiles = {key: value for key, value in self.all_profiles.items() if adapter in value.supported_adapters}
+        self.components = {key: value for key, value in self.all_components.items() if adapter in value.supported_adapters}
+        self.software = {"profile": "developer" if adapter == ADAPTER else "cloud-base",
+                         "components": [], "packages": "", "local_packages": []}
+
+    def edit_source(self):
+        next_source = edit(self.source, self.source_steps)
+        key = next_source.get("catalog_id") if next_source["mode"] == "catalog" else None
+        if key in self.guides:
+            guide = self.guides[key]
+            typer.echo(f"\n{guide.title}\n{guide.description}\n{guide.url}\n")
+            return
+        if key in self.images and self.images[key].adapter == WINDOWS:
+            typer.echo("\nWindows Server 2022 Standard Evaluation\n"
+                       "Copy examples/windows-server-2022-eval.yaml and enter the paths and SHA-256 values "
+                       "for your VirtIO and Cloudbase-Init media.\n"
+                       "Start the build with image-factory build -f windows.yaml.\n")
+            return
+        previous_adapter = self.adapter
+        self.source = next_source
+        if self.adapter != previous_adapter:
+            if self.output["name"] in {"ubuntu-custom", previous_adapter + "-custom"}:
+                self.output["name"] = "ubuntu-custom" if self.adapter == ADAPTER else self.adapter + "-custom"
+            self.set_software_defaults()
+            self.resources = {}
 
     def source_steps(self, draft):
         local = [str(path.relative_to(self.project)) for path in local_images(self.project)]
         previous = [str(path.relative_to(self.project)) for path in previous_images(self.project, ADAPTER)]
         modes = [
-            CHOICE("Ubuntu catalog", "catalog", description="Choose an official Ubuntu disk or installer."),
-            CHOICE("Local file", "local", description="Use a disk or ISO from inputs/images/."),
-            CHOICE("Download URL", "url", description="Use an approved HTTPS URL with a SHA-256 checksum."),
+            CHOICE("Image catalog", "catalog", description="Choose an official cloud disk, installer, or build guide."),
+            CHOICE("Local file", "local", description="Use an Ubuntu disk or ISO from inputs/images/."),
+            CHOICE("Download URL", "url", description="Use an Ubuntu HTTPS URL with a SHA-256 checksum."),
             CHOICE("Previous build", "previous", disabled=None if previous else "No validated Ubuntu builds",
                    description="Use an image that already passed validation."),
         ]
@@ -136,7 +169,8 @@ class Setup:
         if mode == "catalog":
             choices = [CHOICE(entry.title or key, key, description=entry.description)
                        for key, entry in self.images.items()]
-            steps.append(("catalog_id", lambda: select("Ubuntu image", choices, draft.get("catalog_id"))))
+            choices.extend(CHOICE(guide.title, key, description=guide.description) for key, guide in self.guides.items())
+            steps.append(("catalog_id", lambda: select("Base image", choices, draft.get("catalog_id"))))
         elif mode == "url":
             steps.extend([
                 ("url_kind", lambda: select("File type", [CHOICE("Bootable disk image", "disk"),
@@ -225,14 +259,17 @@ class Setup:
         steps = [("profile", lambda: select("Software preset", choices, data["profile"]))]
         if add_ons:
             steps.append(("components", lambda: checklist("Optional software", add_ons, data["components"])))
-        packages_valid = valid_type(list[Package], "Enter Ubuntu package names separated by spaces.")
-        steps.append(("packages", lambda: field("Extra APT packages", data["packages"],
+        rpm = self.adapter in RPM_DISTROS
+        manager = "DNF" if rpm else "APT"
+        packages_valid = valid_type(list[Package], "Enter package names separated by spaces.")
+        steps.append(("packages", lambda: field(f"Extra {manager} packages", data["packages"],
                                                "Separate names with spaces or leave blank · Esc Back",
                                                lambda value: packages_valid(value.split()))))
+        suffix = ".rpm" if rpm else ".deb"
         local = [str(path.relative_to(self.project))
-                 for path in discover(self.project, "inputs/packages", {".deb"})]
+                 for path in discover(self.project, "inputs/packages", {suffix})]
         if local:
-            steps.append(("local_packages", lambda: checklist("Local DEB packages",
+            steps.append(("local_packages", lambda: checklist(f"Local {suffix[1:].upper()} packages",
                          [(path, path, None) for path in local], data["local_packages"])))
         return steps
 
@@ -249,7 +286,7 @@ class Setup:
 
     def vm_settings(self):
         defaults = {"cpus": 2, "memory_mb": 3072 if self.uses_iso() else 1536,
-                    "disk_size_gib": 14 if self.uses_iso() else 8}
+                    "disk_size_gib": 20 if self.adapter in RPM_DISTROS else 14 if self.uses_iso() else 8}
         return {**defaults, **self.resources}
 
     def resource_steps(self, data):
@@ -267,12 +304,12 @@ class Setup:
         source = self.selected_source()
         if source is None:
             typer.echo("Choose a starting image before reviewing.")
-            self.source = edit(self.source, self.source_steps)
+            self.edit_source()
             return None
         recipe = Recipe.model_validate({
             "schema_version": 1,
             "source": source,
-            "adapter": ADAPTER,
+            "adapter": self.adapter,
             "profile": self.software["profile"],
             "customization": {
                 "components": self.software["components"],
@@ -289,7 +326,7 @@ class Setup:
         rows = {
             "Starting image": self.source_label(),
             "Software preset": self.profiles[recipe.profile].title or recipe.profile,
-            "APT packages": ", ".join(plan.packages),
+            ("DNF packages" if self.adapter in RPM_DISTROS else "APT packages"): ", ".join(plan.packages),
             "Local packages": ", ".join(item.path for item in plan.local_packages) or "None",
             "Virtual machine": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM · {vm.disk_size_gib} GiB disk",
             "Output": f"outputs/{recipe.name}/{recipe.version}/<build-id>/image.{recipe.output.format}",
@@ -308,9 +345,8 @@ class Setup:
 def guided(project):
     setup = Setup(project)
     typer.secho("\nImage Factory", fg=typer.colors.CYAN, bold=True)
-    typer.echo("Build an Ubuntu image. Choose a section to change its settings.\n")
+    typer.echo("Build a VM image. Choose a section to change its settings.\n")
     sections = {
-        "source": ("source", setup.source_steps),
         "software": ("software", setup.software_steps),
         "output": ("output", setup.output_steps),
         "vm": ("resources", setup.resource_steps),
@@ -335,7 +371,9 @@ def guided(project):
         ], back=False))
         if selected is BACK:
             return None
-        if selected == "review":
+        if selected == "source":
+            setup.edit_source()
+        elif selected == "review":
             try:
                 if (plan := setup.review()) is not None:
                     return plan

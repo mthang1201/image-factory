@@ -1,0 +1,21 @@
+schema_version: 1
+name: windows-server-2022-eval
+version: 1.0.0
+adapter: windows-server-2022
+source:
+  type: catalog
+  id: windows-server-2022-eval-amd64
+profile: windows-base
+windows:
+  edition: ServerStandardEval
+  image_index: 2
+  virtio_iso:
+    path: inputs/windows/virtio-win.iso
+    sha256: "<driver-iso-sha256>"
+  cloudbase_init_msi:
+    path: inputs/windows/cloudbase-init.msi
+    sha256: "<cloudbase-init-msi-sha256>"
+build:
+  cpus: 2
+  memory_mb: 4096
+  disk_size_gib: 32

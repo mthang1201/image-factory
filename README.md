@@ -1,6 +1,6 @@
 # Image Factory
 
-Image Factory builds standalone Ubuntu 24.04 and Windows Server 2022 amd64 VM disks with Packer and QEMU/KVM. Use a YAML recipe to produce a QCOW2 or RAW disk with packages, checksums, and provenance. Ubuntu also offers interactive prompts and accepts a cloud disk or installation ISO. The Windows recipe starts from an installation ISO.
+Image Factory builds standalone amd64 VM disks with Packer and QEMU/KVM. Use a YAML recipe to produce a QCOW2 or RAW disk with packages, checksums, and provenance. The Linux setup menu supports Ubuntu 24.04, CentOS Stream 9, and Rocky Linux 9. Windows Server 2022 starts from an installation ISO.
 
 ## Install
 
@@ -27,11 +27,11 @@ image-factory plan -f examples/ubuntu-developer.yaml
 image-factory build -f examples/ubuntu-developer.yaml
 ~~~
 
-On a terminal, run `image-factory` or `image-factory build` to open the Ubuntu setup menu. Choose a starting image, then edit **Software**, **Image name and format**, or **Virtual machine settings** as needed. Use the arrow keys to move, Enter to choose, Space to toggle software, and Esc or **Back** to return. **Review and build** shows the packages, VM resources, and output path before you start. For scripts and Windows recipes, use `image-factory build -f recipe.yaml`.
+On a terminal, run `image-factory` or `image-factory build` to open the Linux setup menu. Choose a base under **Starting image → Image catalog**, then edit **Software**, **Image name and format**, or **Virtual machine settings** as needed. Use the arrow keys to move, Enter to choose, Space to toggle software, and Esc or **Back** to return. **Review and build** shows the packages, VM resources, and output path before you start. For scripts and Windows recipes, use `image-factory build -f recipe.yaml`.
 
 Start with the [developer example](examples/ubuntu-developer.yaml). The `cloud-base`, `developer`, and `custom` profiles all include cloud-init and the guest agent. Under **Software**, select optional components such as Docker Engine, Python virtual environments, network diagnostics, or PostgreSQL. Run `image-factory list components` to see the component IDs and packages for YAML recipes. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
 
-The image catalog stores direct HTTPS links and SHA-256 checksums. Component entries store Ubuntu package names. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. APT fetches the selected Ubuntu packages and their dependencies inside the guest.
+The image catalog stores direct HTTPS links and SHA-256 checksums. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
 
 The catalog pins Canonical's [Ubuntu Noble cloud image release 20261017](https://cloud-images.ubuntu.com/releases/noble/release-20261017/). Its digest was verified against Canonical's signed `SHA256SUMS`. To use a reviewed local disk, replace the example's source mapping.
 
@@ -58,6 +58,12 @@ output:
 
 Each local DEB can use a mapping with `path` and `sha256`. The guest's APT repositories supply dependencies.
 
+## Build CentOS Stream or Rocky Linux
+
+Select the CentOS Stream or Rocky Linux cloud disk in the menu, or use the [CentOS Stream recipe](examples/centos-stream-9.yaml). For Rocky Linux, set `adapter` to `rocky-linux-9` and `source.id` to `rocky-linux-9-amd64`. The cloud images use a 10 GiB source disk. Use a larger `build.disk_size_gib` to leave room for extra packages.
+
+Enter DNF package names under **Software** or in `customization.packages`. To pin an RPM version, use `name=version-release`. Place local RPM packages in `inputs/packages/` and select them in the menu or list them under `customization.local_packages`.
+
 ## Install Ubuntu from ISO
 
 Use the [Ubuntu Server recipe](examples/ubuntu-server-iso.yaml) to start from the catalog ISO and run an unattended installation.
@@ -72,6 +78,8 @@ For a local copy of the Ubuntu 24.04 Server amd64 installation ISO, use `source.
 ## Install Windows Server 2022 from ISO
 
 Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` and `prlimit` on the build host. The build requires at least 4096 MiB of RAM and a 32 GiB virtual disk. The CLI checks space for the guest disk and staged media before installation. It caps the disposable validation overlay to leave a host disk reserve.
+
+For Microsoft Evaluation media, copy the [Evaluation recipe](examples/windows-server-2022-eval.yaml) to `windows.yaml` and enter your VirtIO and Cloudbase-Init paths and SHA-256 checksums. Run `image-factory plan -f windows.yaml` to review the inputs. Run `image-factory build -f windows.yaml` to download and use the catalog ISO. Use a local ISO for licensed Standard media.
 
 Create a recipe using the structure below. Replace each digest placeholder with the corresponding approved SHA-256. Set `image_index` to the Standard Desktop Experience image index on your ISO. For authorized evaluation media, use `ServerStandardEval` as the edition.
 
@@ -102,6 +110,10 @@ build:
 ~~~
 
 For optional MSI installations, add entries with `path` under `inputs/packages/` and `sha256` under `customization.local_packages`. Use packages that support unattended install and a deferred reboot. Run `image-factory plan -f windows.yaml` and `image-factory build -f windows.yaml`. Windows outputs require successful boot validation.
+
+## Build an Octavia Amphora image
+
+Select **OpenStack Octavia Amphora** in the catalog to see the [OpenStack Amphora build guide](https://docs.openstack.org/octavia/latest/admin/amphora-image-build.html). Follow the guide for your Octavia release and use its `diskimage-create.sh` to produce the HAProxy QCOW2 for Glance.
 
 ## Results and repeat builds
 

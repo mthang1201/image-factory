@@ -1,6 +1,9 @@
 allowed_https_hosts:
   - cloud-images.ubuntu.com
   - releases.ubuntu.com
+  - cloud.centos.org
+  - download.rockylinux.org
+  - software-static.download.prss.microsoft.com
 images:
   ubuntu-24.04-amd64:
     title: Ubuntu 24.04 LTS Cloud Image
@@ -22,3 +25,41 @@ images:
     firmware: bios
     url: https://releases.ubuntu.com/24.04/ubuntu-24.04.4-live-server-amd64.iso
     sha256: e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433
+  centos-stream-9-amd64:
+    title: CentOS Stream 9 Cloud Image
+    description: Start from the CentOS Stream 9 GenericCloud disk.
+    adapter: centos-stream-9
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud.centos.org/centos/9-stream/x86_64/images/CentOS-Stream-GenericCloud-9-20261124.0.x86_64.qcow2
+    sha256: ff634dc597a8e19ac04eeca177701edf6e4b6d7caa95d56a741d67ca8be1d014
+    download_bytes: 1277493248
+  rocky-linux-9-amd64:
+    title: Rocky Linux 9 Cloud Image
+    description: Start from the Rocky Linux 9 GenericCloud Base disk.
+    adapter: rocky-linux-9
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://download.rockylinux.org/pub/rocky/9.9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2
+    sha256: 4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e
+    download_bytes: 649199616
+  windows-server-2022-eval-amd64:
+    title: Windows Server 2022 Standard Evaluation
+    description: Use the English Microsoft Evaluation ISO with a Windows recipe.
+    adapter: windows-server-2022
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso
+    sha256: 3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325
+    download_bytes: 5044094976
+guides:
+  octavia-amphora:
+    title: OpenStack Octavia Amphora
+    description: Build an HAProxy appliance for your Octavia release with diskimage-builder.
+    url: https://docs.openstack.org/octavia/latest/admin/amphora-image-build.html

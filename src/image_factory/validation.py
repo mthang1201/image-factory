@@ -35,17 +35,18 @@ def check_disk(info, expected_format=None, expected_size=None):
     return info
 
 
-def boot(image, directory, disk_format, packages, firmware):
+def boot(image, directory, disk_format, packages, firmware, *, rpm_distro=None):
     instance = f"iid-test-{uuid.uuid4()}"
     key = directory / "key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
                     "-f", key], check=True)
     public = key.with_suffix(".pub").read_text().strip()
     (directory / "meta-data").write_text(f"instance-id: {instance}\nlocal-hostname: factory-test\n")
+    username = "factory-test" if rpm_distro else "ubuntu"
     (directory / "user-data").write_text(
         "#cloud-config\n"
         "users:\n"
-        "  - name: ubuntu\n"
+        f"  - name: {username}\n"
         "    lock_passwd: true\n"
         "    shell: /bin/bash\n"
         "    sudo: 'ALL=(ALL) NOPASSWD:ALL'\n"
@@ -63,7 +64,7 @@ def boot(image, directory, disk_format, packages, firmware):
     ssh = ["ssh", "-F", "/dev/null", "-i", str(key), "-p", str(port),
            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
            "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=accept-new",
-           "-o", f"UserKnownHostsFile={directory}/known_hosts", "ubuntu@127.0.0.1"]
+           "-o", f"UserKnownHostsFile={directory}/known_hosts", f"{username}@127.0.0.1"]
     bios = ["-bios", firmware] if firmware else []
     vm = subprocess.Popen([
         "qemu-system-x86_64", *bios, "-machine", "pc,accel=kvm", "-cpu", "host",
@@ -89,7 +90,8 @@ def boot(image, directory, disk_format, packages, firmware):
         script = Path(__file__).with_name("guest-check.sh").read_text()
         key_material = public.split()[1]
         # SSH passes its remote command through the guest shell.
-        remote = shlex.join(["sudo", "sh", "-s", "--", instance, key_material, *packages])
+        remote = shlex.join(["sudo", "sh", "-s", "--", instance, key_material,
+                             username, rpm_distro or "ubuntu", *packages])
         result = subprocess.run(ssh + [remote],
                                 input=script, text=True, stdout=subprocess.PIPE,
                                 check=True, timeout=180)

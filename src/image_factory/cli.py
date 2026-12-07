@@ -68,6 +68,7 @@ def doctor():
 def images():
     """List catalog images and candidate files on this worker."""
     project = root()
+    reviewed = catalog(project)
     files = []
     for path in [*local_images(project), *previous_images(project)]:
         item = {"path": str(path.relative_to(project)), "bytes": path.stat().st_size}
@@ -79,8 +80,8 @@ def images():
             except (ValueError, subprocess.SubprocessError):
                 item["format"] = "unsupported"
         files.append(item)
-    emit({"catalog": {key: entry.model_dump(exclude_none=True) for key, entry in catalog(project).images.items()},
-          "local": files})
+    emit({"catalog": {key: entry.model_dump(exclude_none=True) for key, entry in reviewed.images.items()},
+          "local": files, "guides": {key: guide.model_dump() for key, guide in reviewed.guides.items()}})
 
 
 @show.command()
@@ -141,7 +142,7 @@ def interactive_build(project):
 @command
 def build(file: Annotated[Path | None, typer.Option("-f", "--file",
     help="Path to a YAML build recipe.")] = None):
-    """Set up an Ubuntu image interactively or build from a YAML recipe."""
+    """Set up a Linux image interactively or build from a YAML recipe."""
     project = root()
     if file is not None:
         execute_plan(project, resolve(project, read_recipe(file)))
@@ -177,4 +178,5 @@ def validate(output: Path):
             project, image, artifact["format"], artifact["virtual_size"],
             installed=manifest["installed_packages"], expected_digest=artifact["sha256"],
             scratch=project / "work", firmware=host["tools"]["firmware"]["path"], windows=windows,
+            adapter=manifest["source"]["adapter"],
         ))

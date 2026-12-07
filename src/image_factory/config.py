@@ -14,12 +14,13 @@ Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 Package = Annotated[str, StringConstraints(
     pattern=r"^[a-z0-9][a-z0-9+.-]*(?::amd64)?(?:=[a-zA-Z0-9][a-zA-Z0-9.+:~\-]*)?$"
 )]
-Adapter = Literal["ubuntu-24.04", "windows-server-2022"]
+Adapter = Literal["ubuntu-24.04", "centos-stream-9", "rocky-linux-9", "windows-server-2022"]
 DiskFormat = Literal["qcow2", "raw"]
 SourceKind = Literal["disk", "iso"]
 SourceFormat = Literal["qcow2", "raw", "iso"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
 WINDOWS = "windows-server-2022"
+RPM_DISTROS = {"centos-stream-9": "centos", "rocky-linux-9": "rocky"}
 WINDOWS_COMPONENTS = ["virtio", "cloudbase-init", "qemu-guest-agent"]
 
 
@@ -143,11 +144,19 @@ class CatalogEntry(StrictModel):
     firmware: Literal["bios"]
     url: str
     sha256: Digest
+    download_bytes: StrictInt | None = Field(default=None, gt=0)
+
+
+class ImageGuide(StrictModel):
+    title: str
+    description: str
+    url: str
 
 
 class Catalog(StrictModel):
     images: dict[Slug, CatalogEntry]
     allowed_https_hosts: list[str]
+    guides: dict[Slug, ImageGuide] = Field(default_factory=dict)
 
 
 class Component(StrictModel):
@@ -240,7 +249,7 @@ def resolve(root, recipe):
         if entry.adapter != recipe.adapter:
             raise ValueError("Catalog image is incompatible with the recipe adapter")
         check_url(entry.url, reviewed.allowed_https_hosts)
-        metadata.update(entry.model_dump(exclude={"title", "description"}), id=source.id)
+        metadata.update(entry.model_dump(exclude={"title", "description"}, exclude_none=True), id=source.id)
     elif isinstance(source, URLSource):
         check_url(source.url, reviewed.allowed_https_hosts)
         metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
@@ -259,9 +268,14 @@ def resolve(root, recipe):
         metadata.update(kind=source.kind, path=path.relative_to(root).as_posix(), sha256=source.sha256)
 
     windows = recipe.adapter == WINDOWS
+    rpm = recipe.adapter in RPM_DISTROS
     if windows:
-        if not isinstance(source, LocalSource) or source.kind != "iso" or recipe.windows is None:
-            raise ValueError("Windows Server requires a local installation ISO and approved Windows media settings")
+        if metadata["kind"] != "iso" or isinstance(source, URLSource) or recipe.windows is None:
+            raise ValueError("Windows Server requires a catalog or local installation ISO and approved media settings")
+        if isinstance(source, CatalogSource) and recipe.windows.edition != "ServerStandardEval":
+            raise ValueError("Use ServerStandardEval with the Windows Server Evaluation ISO")
+        if isinstance(source, CatalogSource) and "download_bytes" not in metadata:
+            raise ValueError("The Windows catalog ISO must include its download size")
         if recipe.build.memory_mb < 4096 or recipe.build.disk_size_gib < 32:
             raise ValueError("Windows Server requires at least 4096 MiB RAM and 32 GiB disk")
         if recipe.customization.packages or recipe.customization.update_os:
@@ -273,6 +287,8 @@ def resolve(root, recipe):
             media.path = input_path(root, media.path, ("inputs/windows",), (suffix,)).relative_to(root).as_posix()
     elif recipe.windows is not None:
         raise ValueError("Windows media settings require the Windows Server adapter")
+    if rpm and metadata["kind"] != "disk":
+        raise ValueError("CentOS Stream and Rocky Linux require a cloud disk image")
 
     if metadata["kind"] == "iso":
         metadata["format"] = "iso"
@@ -303,6 +319,8 @@ def resolve(root, recipe):
     merged = {}
     for package in packages:
         name, _, version = package.partition("=")
+        if rpm and ":" in name:
+            raise ValueError("Use RPM package names without an APT architecture suffix")
         name = name.removesuffix(":amd64")
         old = merged.get(name)
         if old and "=" in old and version and old.split("=", 1)[1] != version:
@@ -315,7 +333,8 @@ def resolve(root, recipe):
         item = LocalPackage(path=item) if isinstance(item, str) else item
         if windows and not item.sha256:
             raise ValueError("Each Windows MSI requires an approved SHA-256 checksum")
-        path = input_path(root, item.path, ("inputs/packages",), (".msi" if windows else ".deb",))
+        suffix = ".msi" if windows else ".rpm" if rpm else ".deb"
+        path = input_path(root, item.path, ("inputs/packages",), (suffix,))
         ref = path.relative_to(root).as_posix()
         if ref in local and local[ref].sha256 != item.sha256:
             raise ValueError(f"Conflicting checksums for {ref}")

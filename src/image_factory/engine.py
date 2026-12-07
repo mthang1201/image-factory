@@ -17,8 +17,8 @@ import uuid
 import yaml
 
 from .artifacts import directory, lock, released_image, timestamp, write_json
-from .config import LocalSource, Resolution, WINDOWS
-from .validation import check_disk, disk_info, sha256, validate
+from .config import LocalSource, Resolution, RPM_DISTROS, WINDOWS
+from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
 
 
@@ -88,7 +88,10 @@ def windows_build_space(root, plan):
     files = [settings.cloudbase_init_msi.path,
              *(item.path for item in plan.local_packages)]
     # The staged payload and its copy in the seed CD can coexist.
-    media_bytes = (root / plan.source["path"]).stat().st_size
+    if "path" in plan.source:
+        media_bytes = (root / plan.source["path"]).stat().st_size
+    else:
+        media_bytes = 2 * plan.source["download_bytes"]
     media_bytes += 2 * sum((root / path).stat().st_size
                            for path in [*files, settings.virtio_iso.path])
     return plan.recipe.build.disk_size_gib * GIB + media_bytes + WINDOWS_DISK_RESERVE
@@ -123,7 +126,7 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
                 log.flush()
                 if inventory is not None:
                     package = re.fullmatch(
-                        r"==> qemu\.(?:noble|windows): IMAGE_FACTORY_PACKAGE ([a-z0-9+.:\-]+) ([a-zA-Z0-9.+:~\-]+)",
+                        r"==> qemu\.(?:noble|windows): IMAGE_FACTORY_PACKAGE ([a-zA-Z0-9+._:\-]+) ([a-zA-Z0-9.+:~\-]+)",
                         line.strip(),
                     )
                     if package:
@@ -160,6 +163,7 @@ def acquire(root, plan, scratch, log):
     expected = plan.source.get("sha256")
     original = None
     max_bytes = (plan.recipe.build.disk_size_gib + 1) * GIB
+    max_bytes = min(max_bytes, plan.source.get("download_bytes", max_bytes))
     if isinstance(plan.recipe.source, LocalSource):
         original = root / plan.source["path"]
         if original.is_relative_to(root / "outputs"):
@@ -218,8 +222,9 @@ def prepare_inputs(root, plan, scratch):
     (inputs / "packages").write_text("\n".join(plan.packages) + "\n")
     if plan.recipe.customization.update_os:
         (inputs / "update").touch()
+    suffix = "rpm" if plan.recipe.adapter in RPM_DISTROS else "deb"
     for index, package in enumerate(plan.local_packages):
-        staged = inputs / f"package-{index}.deb"
+        staged = inputs / f"package-{index}.{suffix}"
         shutil.copyfile(root / package.path, staged, follow_symlinks=False)
         if staged.is_symlink():
             raise ValueError(f"Local package changed to a symlink: {package.path}")
@@ -230,8 +235,13 @@ def prepare_inputs(root, plan, scratch):
     return inputs
 
 
+def template_directory(root, plan):
+    adapter = "ubuntu-24.04" if plan.recipe.adapter in RPM_DISTROS else plan.recipe.adapter
+    return root / "templates" / adapter / plan.source["kind"]
+
+
 def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware):
-    template = root / "templates" / plan.recipe.adapter / plan.source["kind"]
+    template = template_directory(root, plan)
     variables = {
         "source_image": str(source), "source_sha256": plan.source["sha256"],
         "work_dir": str(work), "firmware": firmware, **guest_vars,
@@ -264,7 +274,7 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
 
 
 def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmware,
-                    boot_test=True, expected_digest=None, windows=None):
+                    boot_test=True, expected_digest=None, windows=None, adapter=None):
     options = {}
     if windows is not None:
         check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE)
@@ -274,6 +284,8 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
                                   overlay_min=WINDOWS_OVERLAY_MIN),
             "identity_fields": ("hostname", "machine_sid"),
         }
+    elif adapter in RPM_DISTROS:
+        options["boot_guest"] = partial(boot, rpm_distro=RPM_DISTROS[adapter])
     return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
                     firmware=firmware, expected_digest=expected_digest,
                     packages=[f"{key}={value}" for key, value in installed.items()], **options)
@@ -283,7 +295,7 @@ def run_build(root, plan):
     host = doctor()
     recipe = plan.recipe
     firmware = host["tools"]["firmware"]["path"]
-    template = root / "templates" / recipe.adapter / plan.source["kind"]
+    template = template_directory(root, plan)
     windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus,
                "memory_mb": recipe.build.memory_mb} if recipe.windows else None
     if any(character in str(root) for character in ",\r\n"):
@@ -316,6 +328,8 @@ def run_build(root, plan):
                     guest_vars = prepare_windows(root, template, scratch, plan)
                 else:
                     guest_vars = {"inputs_dir": str(prepare_inputs(root, plan, scratch))}
+                    if recipe.adapter in RPM_DISTROS:
+                        guest_vars["rpm_distro"] = RPM_DISTROS[recipe.adapter]
                 recipe.source.sha256 = plan.source["sha256"]
                 if isinstance(recipe.source, LocalSource):
                     recipe.source.path = plan.source["path"]
@@ -339,7 +353,7 @@ def run_build(root, plan):
             result = verify_artifact(
                 root, image, recipe.output.format, recipe.build.disk_size_gib * GIB,
                 boot_test=recipe.validation.boot_test, installed=inventory,
-                scratch=work, firmware=firmware, windows=windows,
+                scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter,
             )
             template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
             if plan.source["kind"] == "iso" and not windows:

@@ -1,0 +1,10 @@
+schema_version: 1
+name: centos-stream-cloud
+version: 1.0.0
+adapter: centos-stream-9
+source:
+  type: catalog
+  id: centos-stream-9-amd64
+profile: cloud-base
+build:
+  disk_size_gib: 20
