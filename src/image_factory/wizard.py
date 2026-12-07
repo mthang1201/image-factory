@@ -1,5 +1,6 @@
 """Interactive Linux build setup."""
 
+from prompt_toolkit.application import get_app_session
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from pydantic import TypeAdapter
 import questionary
@@ -37,6 +38,7 @@ def ask(prompt):
 
     original = prompt.application.key_bindings
     prompt.application.key_bindings = merge_key_bindings([original, bindings]) if original else bindings
+    prompt.application.erase_when_done = True
     answer = prompt.unsafe_ask()
     if answer is None:
         raise KeyboardInterrupt
@@ -91,8 +93,9 @@ def valid_integer(minimum, maximum):
     return validate
 
 
-def edit(previous, steps):
+def edit(previous, steps, read_prompt=None):
     """Return a complete section, or the original settings when leaving it."""
+    read_prompt = read_prompt or ask
     draft = dict(previous)
     index = 0
     while index >= 0:
@@ -100,7 +103,7 @@ def edit(previous, steps):
         if index == len(visible):
             return draft
         key, make_prompt = visible[index]
-        answer = ask(make_prompt())
+        answer = read_prompt(make_prompt())
         if answer is BACK:
             index -= 1
         else:
@@ -110,8 +113,10 @@ def edit(previous, steps):
 
 
 class Setup:
-    def __init__(self, project):
+    def __init__(self, project, terminal):
         self.project = project
+        self.terminal = terminal
+        self.notice = None
         reviewed = catalog(project)
         self.images = reviewed.images
         self.guides = reviewed.guides
@@ -121,6 +126,23 @@ class Setup:
         self.output = {"name": "ubuntu-custom", "version": "1.0.0", "format": "qcow2"}
         self.resources = {}
         self.set_software_defaults()
+
+    def show_notice(self, text, *, error=False):
+        self.notice = (text, typer.colors.RED if error else None)
+
+    def prompt(self, question, *, hint=None):
+        self.terminal.cursor_goto(0, 0)
+        self.terminal.erase_screen()
+        self.terminal.flush()
+        typer.secho("Image Factory", fg=typer.colors.CYAN, bold=True)
+        if self.notice is not None:
+            message, color = self.notice
+            self.notice = None
+            typer.secho(message, fg=color)
+        elif hint:
+            typer.echo(hint)
+        typer.echo()
+        return ask(question)
 
     @property
     def adapter(self):
@@ -146,7 +168,7 @@ class Setup:
     def edit_software(self):
         while True:
             names = preset_names(self.project, self.adapter)
-            action = ask(select("Software", [
+            action = self.prompt(select("Software", [
                 CHOICE("Custom", "custom", description="Choose optional software and packages."),
                 CHOICE("Load preset", "load", disabled=None if names else "No saved presets for this image"),
                 CHOICE("Save as preset", "save", description="Save the current software choices for another build."),
@@ -154,7 +176,7 @@ class Setup:
             if action is BACK:
                 return
             if action == "custom":
-                updated = edit(self.software, self.software_steps)
+                updated = edit(self.software, self.software_steps, self.prompt)
                 if updated != self.software:
                     self.software = updated
                     self.software_preset = None
@@ -162,13 +184,13 @@ class Setup:
             try:
                 if action == "save":
                     valid_name = valid_type(Slug, "Use lowercase letters, numbers, dots or hyphens.")
-                    name = ask(field("Preset name", hint="For example, web-server · Esc Back", validate=valid_name))
+                    name = self.prompt(field("Preset name", hint="For example, web-server · Esc Back", validate=valid_name))
                     if name is BACK:
                         continue
                     save_preset(self.project, self.adapter, name, self.software_selection())
-                    typer.echo(f"Saved preset {name!r}.")
+                    self.show_notice(f"Saved preset {name!r}.")
                 else:
-                    name = ask(select("Load a software preset", names, self.software_preset))
+                    name = self.prompt(select("Load a software preset", names, self.software_preset))
                     if name is BACK:
                         continue
                     saved = load_preset(self.project, self.adapter, name)
@@ -176,23 +198,23 @@ class Setup:
                     if incompatible:
                         raise ValueError(f"Preset includes unavailable components: {', '.join(incompatible)}")
                     self.software = {**saved.model_dump(), "packages": " ".join(saved.packages)}
-                    typer.echo(f"Loaded preset {name!r}.")
+                    self.show_notice(f"Loaded preset {name!r}.")
                 self.software_preset = name
             except (ValueError, OSError, yaml.YAMLError) as error:
-                typer.secho(str(error), fg=typer.colors.RED, err=True)
+                self.show_notice(str(error), error=True)
 
     def edit_source(self):
-        next_source = edit(self.source, self.source_steps)
+        next_source = edit(self.source, self.source_steps, self.prompt)
         key = next_source.get("catalog_id") if next_source["mode"] == "catalog" else None
         if key in self.guides:
             guide = self.guides[key]
-            typer.echo(f"\n{guide.title}\n{guide.description}\n{guide.url}\n")
+            self.show_notice(f"{guide.title}\n{guide.description}\n{guide.url}")
             return
         if key in self.images and self.images[key].adapter == WINDOWS:
-            typer.echo("\nWindows Server 2022 Standard Evaluation\n"
-                       "Copy examples/windows-server-2022-eval.yaml and enter the paths and SHA-256 values "
-                       "for your VirtIO and Cloudbase-Init media.\n"
-                       "Start the build with image-factory build -f windows.yaml.\n")
+            self.show_notice("Windows Server 2022 Standard Evaluation\n"
+                             "Copy examples/windows-server-2022-eval.yaml and enter the paths and SHA-256 values "
+                             "for your VirtIO and Cloudbase-Init media.\n"
+                             "Start the build with image-factory build -f windows.yaml.")
             return
         previous_adapter = self.adapter
         self.source = next_source
@@ -350,7 +372,7 @@ class Setup:
     def review(self):
         source = self.selected_source()
         if source is None:
-            typer.echo("Choose a starting image before reviewing.")
+            self.show_notice("Choose a starting image before reviewing.")
             self.edit_source()
             return None
         recipe = Recipe.model_validate({
@@ -364,7 +386,6 @@ class Setup:
         })
         plan = resolve(self.project, recipe)
         vm = recipe.build
-        typer.secho("\nReview your image", bold=True, fg=typer.colors.CYAN)
         rows = {
             "Starting image": self.source_label(),
             "Software": self.software_label(),
@@ -374,10 +395,9 @@ class Setup:
             "Output": f"outputs/{recipe.name}/{recipe.version}/<build-id>/image.{recipe.output.format}",
             "Boot validation": "Required",
         }
-        for label, value in rows.items():
-            typer.echo(f"  {label:<16}  {value}")
-        typer.echo()
-        answer = ask(select("Ready to build?", [
+        summary = "\n".join(f"  {label:<16}  {value}" for label, value in rows.items())
+        self.show_notice(f"Review your image\n{summary}")
+        answer = self.prompt(select("Ready to build?", [
             CHOICE("Back to setup", BACK),
             CHOICE("Build image", "build", description="Fetch the selected source and install the chosen packages."),
         ], default=BACK, back=False))
@@ -385,9 +405,17 @@ class Setup:
 
 
 def guided(project):
-    setup = Setup(project)
-    typer.secho("\nImage Factory", fg=typer.colors.CYAN, bold=True)
-    typer.echo("Build a VM image. Choose a section to change its settings.\n")
+    terminal = get_app_session().output
+    terminal.enter_alternate_screen()
+    terminal.flush()
+    try:
+        return run_setup(Setup(project, terminal))
+    finally:
+        terminal.quit_alternate_screen()
+        terminal.flush()
+
+
+def run_setup(setup):
     sections = {
         "output": ("output", setup.output_steps),
         "vm": ("resources", setup.resource_steps),
@@ -395,7 +423,7 @@ def guided(project):
     while True:
         output = setup.output
         vm = setup.vm_settings()
-        selected = ask(select("Build setup", [
+        selected = setup.prompt(select("Build setup", [
             CHOICE("Starting image", "source", description=setup.source_label()),
             CHOICE("Software", "software", description=setup.software_label()),
             CHOICE("Image name and format", "output",
@@ -404,7 +432,7 @@ def guided(project):
                    description=f"{vm['cpus']} vCPU · {vm['memory_mb']} MiB RAM · {vm['disk_size_gib']} GiB disk"),
             CHOICE("Review and build", "review", description="Check the final settings before starting."),
             CHOICE("Exit", BACK),
-        ], back=False))
+        ], back=False), hint="Build a VM image. Choose a section to change its settings.")
         if selected is BACK:
             return None
         if selected == "source":
@@ -416,8 +444,8 @@ def guided(project):
                 if (plan := setup.review()) is not None:
                     return plan
             except (ValueError, OSError) as error:
-                typer.secho(str(error), fg=typer.colors.RED, err=True)
+                setup.show_notice(str(error), error=True)
         else:
             name, steps = sections[selected]
-            values = edit(getattr(setup, name), steps)
+            values = edit(getattr(setup, name), steps, setup.prompt)
             setattr(setup, name, values)
