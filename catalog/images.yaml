@@ -15,6 +15,7 @@ images:
     firmware: bios
     url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
     sha256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+    download_bytes: 621284352
   ubuntu-24.04-server-amd64-iso:
     title: Ubuntu Server 24.04.4 LTS Installer
     description: Install Ubuntu Server unattended from the official ISO.
@@ -25,6 +26,7 @@ images:
     firmware: bios
     url: https://releases.ubuntu.com/24.04/ubuntu-24.04.4-live-server-amd64.iso
     sha256: e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433
+    download_bytes: 3405469696
   centos-stream-9-amd64:
     title: CentOS Stream 9 Cloud Image
     description: Start from the CentOS Stream 9 GenericCloud disk.

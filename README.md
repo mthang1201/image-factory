@@ -32,7 +32,7 @@ Linux builds include cloud-init and the QEMU guest agent. Under **Software → C
 
 Start with the [Ubuntu recipe example](examples/ubuntu-developer.yaml) for a file-based build. Run `image-factory list components` to see component IDs and supported adapters. The `rpm_packages` list, where present, gives the package names used on CentOS Stream and Rocky Linux. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
 
-The image catalog stores direct HTTPS links and SHA-256 checksums. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
+The image catalog stores direct HTTPS links, SHA-256 checksums, and download sizes. **Starting image** shows download sizes in GB. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
 
 The catalog pins Canonical's [Ubuntu Noble cloud image release 20261017](https://cloud-images.ubuntu.com/releases/noble/release-20261017/). Its digest was verified against Canonical's signed `SHA256SUMS`. To use a reviewed local disk, replace the example's source mapping.
 

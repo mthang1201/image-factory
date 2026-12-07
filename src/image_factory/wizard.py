@@ -205,9 +205,12 @@ class Setup:
                 self.show_notice(str(error), error=True)
 
     def edit_source(self):
-        choices = [questionary.Separator("── Image catalog ──")]
-        choices.extend(CHOICE(entry.title or key, ("catalog", key), description=entry.description)
-                       for key, entry in self.images.items())
+        choices = [questionary.Separator("── Image catalog · download size ──")]
+        for key, entry in self.images.items():
+            title = entry.title or key
+            if entry.download_bytes is not None:
+                title += f" · {entry.download_bytes / 1_000_000_000:.2f} GB"
+            choices.append(CHOICE(title, ("catalog", key), description=entry.description))
         choices.extend([
             questionary.Separator("── Other sources and guides ──"),
             CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),
