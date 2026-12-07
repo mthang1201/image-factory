@@ -56,8 +56,9 @@ def select(label, choices, default=None, *, back=True):
                               instruction="↑/↓ Move · Enter Select · Esc Back")
 
 
-def field(label, value="", hint="Esc Back", validate=None):
-    return questionary.text(label, default=str(value), qmark="", instruction=f"\n{hint}\n›",
+def field(label, value="", hint="Esc Back", validate=None, *, inline_hint=False):
+    instruction = f"{hint}\n›" if inline_hint else f"\n{hint}\n›"
+    return questionary.text(label, default=str(value), qmark="", instruction=instruction,
                             validate=validate, style=STYLE)
 
 
@@ -370,8 +371,8 @@ class Setup:
     def output_steps(self, data):
         slug = valid_type(Slug, "Use lowercase letters, numbers, dots or hyphens.")
         return [
-            ("name", lambda: field("Image name", data["name"], validate=slug)),
-            ("version", lambda: field("Image version", data["version"], validate=slug)),
+            ("name", lambda: field("Image name", data["name"], validate=slug, inline_hint=True)),
+            ("version", lambda: field("Image version", data["version"], validate=slug, inline_hint=True)),
             ("format", lambda: select("Disk format", [
                 CHOICE("QCOW2", "qcow2", description="Sparse QEMU disk."),
                 CHOICE("RAW", "raw", description="Flat disk for tools that require RAW."),
