@@ -1,0 +1,6 @@
+id: memcached
+title: Memcached
+description: Install an in-memory cache for applications.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [memcached]

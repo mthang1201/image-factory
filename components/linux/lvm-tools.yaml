@@ -1,0 +1,6 @@
+id: lvm-tools
+title: LVM tools
+description: Inspect and manage Linux logical volumes.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [lvm2]

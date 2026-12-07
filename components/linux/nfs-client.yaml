@@ -1,0 +1,7 @@
+id: nfs-client
+title: NFS client
+description: Mount shared directories from NFS servers.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [nfs-common]
+rpm_packages: [nfs-utils]

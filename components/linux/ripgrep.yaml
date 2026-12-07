@@ -1,0 +1,6 @@
+id: ripgrep
+title: ripgrep
+description: Search text quickly across directories.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [ripgrep]

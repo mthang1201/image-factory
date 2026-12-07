@@ -1,0 +1,6 @@
+id: skopeo
+title: Skopeo
+description: Inspect and copy container images between registries.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [skopeo]

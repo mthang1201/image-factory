@@ -1,0 +1,6 @@
+id: tcpdump
+title: tcpdump
+description: Capture and inspect packets for network diagnostics.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [tcpdump]

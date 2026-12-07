@@ -47,8 +47,9 @@ def ask(prompt):
 
 def select(label, choices, default=None, *, back=True):
     options = [*choices, CHOICE("Back", BACK)] if back else choices
-    available = [item.value if isinstance(item, CHOICE) else item
-                 for item in options if not isinstance(item, CHOICE) or not item.disabled]
+    available = [item.value if isinstance(item, CHOICE) else item for item in options
+                 if not isinstance(item, questionary.Separator) and
+                 (not isinstance(item, CHOICE) or not item.disabled)]
     if default not in available:
         default = None
     return questionary.select(label, choices=options, default=default, style=STYLE,
@@ -56,7 +57,7 @@ def select(label, choices, default=None, *, back=True):
 
 
 def field(label, value="", hint="Esc Back", validate=None):
-    return questionary.text(label, default=str(value), instruction=hint,
+    return questionary.text(label, default=str(value), qmark="", instruction=f"\n{hint}\n›",
                             validate=validate, style=STYLE)
 
 
@@ -204,44 +205,61 @@ class Setup:
                 self.show_notice(str(error), error=True)
 
     def edit_source(self):
-        next_source = edit(self.source, self.source_steps, self.prompt)
-        key = next_source.get("catalog_id") if next_source["mode"] == "catalog" else None
-        if key in self.guides:
-            guide = self.guides[key]
-            self.show_notice(f"{guide.title}\n{guide.description}\n{guide.url}")
-            return
-        if key in self.images and self.images[key].adapter == WINDOWS:
+        choices = [questionary.Separator("── Image catalog ──")]
+        choices.extend(CHOICE(entry.title or key, ("catalog", key), description=entry.description)
+                       for key, entry in self.images.items())
+        choices.extend([
+            questionary.Separator("── Other sources and guides ──"),
+            CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),
+            CHOICE("Download URL", ("url", None), description="Use an Ubuntu HTTPS URL and SHA-256 checksum."),
+            CHOICE("Previous build", ("previous", None),
+                   disabled=None if next(previous_images(self.project, ADAPTER), None) else "No validated Ubuntu builds",
+                   description="Use a validated Ubuntu image."),
+        ])
+        choices.extend(CHOICE(guide.title, ("guide", key), description=guide.description)
+                       for key, guide in self.guides.items())
+        current = (self.source["mode"], self.source.get("catalog_id"))
+        while True:
+            selected = self.prompt(select("Choose a starting image", choices, current))
+            if selected is BACK:
+                return
+            mode, key = selected
+            if mode == "catalog":
+                next_source = {"mode": mode, "catalog_id": key}
+                break
+            if mode == "guide":
+                guide = self.guides[key]
+                self.show_notice(f"{guide.title}\n{guide.description}\n{guide.url}")
+                return
+            initial = self.source if mode == self.source["mode"] else {"mode": mode}
+            next_source = edit(initial, self.source_steps, self.prompt)
+            if next_source is not initial:
+                break
+            current = selected
+
+        if mode == "catalog" and self.images[key].adapter == WINDOWS:
             self.show_notice("Windows Server 2022 Standard Evaluation\n"
                              "Copy examples/windows-server-2022-eval.yaml and enter the paths and SHA-256 values "
                              "for your VirtIO and Cloudbase-Init media.\n"
                              "Start the build with image-factory build -f windows.yaml.")
             return
         previous_adapter = self.adapter
+        previously_iso = self.uses_iso()
         self.source = next_source
         if self.adapter != previous_adapter:
             if self.output["name"] in {"ubuntu-custom", previous_adapter + "-custom"}:
                 self.output["name"] = "ubuntu-custom" if self.adapter == ADAPTER else self.adapter + "-custom"
             self.set_software_defaults()
             self.resources = {}
+        elif not previously_iso and self.uses_iso():
+            for setting, minimum in (("memory_mb", 3072), ("disk_size_gib", 12)):
+                if setting in self.resources and int(self.resources[setting]) < minimum:
+                    del self.resources[setting]
 
     def source_steps(self, draft):
-        local = [str(path.relative_to(self.project)) for path in local_images(self.project)]
-        previous = [str(path.relative_to(self.project)) for path in previous_images(self.project, ADAPTER)]
-        modes = [
-            CHOICE("Image catalog", "catalog", description="Choose an official cloud disk, installer, or build guide."),
-            CHOICE("Local file", "local", description="Use an Ubuntu disk or ISO from inputs/images/."),
-            CHOICE("Download URL", "url", description="Use an Ubuntu HTTPS URL with a SHA-256 checksum."),
-            CHOICE("Previous build", "previous", disabled=None if previous else "No validated Ubuntu builds",
-                   description="Use an image that already passed validation."),
-        ]
-        steps = [("mode", lambda: select("Choose a starting image", modes, draft["mode"]))]
+        steps = []
         mode = draft["mode"]
-        if mode == "catalog":
-            choices = [CHOICE(entry.title or key, key, description=entry.description)
-                       for key, entry in self.images.items()]
-            choices.extend(CHOICE(guide.title, key, description=guide.description) for key, guide in self.guides.items())
-            steps.append(("catalog_id", lambda: select("Base image", choices, draft.get("catalog_id"))))
-        elif mode == "url":
+        if mode == "url":
             steps.extend([
                 ("url_kind", lambda: select("File type", [CHOICE("Bootable disk image", "disk"),
                                                         CHOICE("Installation ISO", "iso")],
@@ -250,9 +268,13 @@ class Setup:
                 ("url_sha256", lambda: self.checksum(draft.get("url_sha256", ""))),
             ])
         elif mode == "previous":
+            previous = [str(path.relative_to(self.project)) for path in previous_images(self.project, ADAPTER)]
+            if not previous:
+                raise ValueError("No validated Ubuntu builds are available.")
             steps.append(("previous_path", lambda: select("Validated Ubuntu image", previous,
                                                          draft.get("previous_path"))))
         else:
+            local = [str(path.relative_to(self.project)) for path in local_images(self.project)]
             local_choice = draft.get("local_choice")
             if local:
                 choices = [*local, CHOICE("Enter a path", "manual")]
@@ -361,13 +383,15 @@ class Setup:
     def resource_steps(self, data):
         settings = {**self.vm_settings(), **data}
         fields = [
-            ("cpus", "Virtual CPUs", 1, 64),
-            ("memory_mb", "Memory (MiB)", 3072 if self.uses_iso() else 1024, 131072),
-            ("disk_size_gib", "Virtual disk size (GiB)", 12 if self.uses_iso() else 4, 1024),
+            ("cpus", "Build VM vCPUs", "CPU cores for the temporary build VM", 1, 64),
+            ("memory_mb", "Build VM memory (MiB)", "RAM for the temporary build VM",
+             3072 if self.uses_iso() else 1024, 131072),
+            ("disk_size_gib", "Image disk capacity (GiB)", "Virtual size of the output disk",
+             12 if self.uses_iso() else 4, 1024),
         ]
-        return [(key, lambda key=key, label=label, low=low, high=high:
-                 field(label, settings[key], validate=valid_integer(low, high)))
-                for key, label, low, high in fields]
+        return [(key, lambda key=key, label=label, hint=hint, low=low, high=high:
+                 field(label, settings[key], f"{hint} · Esc Back", valid_integer(low, high)))
+                for key, label, hint, low, high in fields]
 
     def review(self):
         source = self.selected_source()
@@ -375,6 +399,15 @@ class Setup:
             self.show_notice("Choose a starting image before reviewing.")
             self.edit_source()
             return None
+        while True:
+            plan = self.review_plan(source)
+            action = self.review_action(plan)
+            if action == "advanced":
+                self.resources = edit(self.resources, self.resource_steps, self.prompt)
+            else:
+                return plan if action == "build" else None
+
+    def review_plan(self, source):
         recipe = Recipe.model_validate({
             "schema_version": 1,
             "source": source,
@@ -384,24 +417,28 @@ class Setup:
             "output": {"format": self.output["format"]},
             "build": {key: int(value) for key, value in self.vm_settings().items()},
         })
-        plan = resolve(self.project, recipe)
+        return resolve(self.project, recipe)
+
+    def review_action(self, plan):
+        recipe = plan.recipe
         vm = recipe.build
         rows = {
             "Starting image": self.source_label(),
             "Software": self.software_label(),
             ("DNF packages" if self.adapter in RPM_DISTROS else "APT packages"): ", ".join(plan.packages),
             "Local packages": ", ".join(item.path for item in plan.local_packages) or "None",
-            "Virtual machine": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM · {vm.disk_size_gib} GiB disk",
+            "Build VM": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM",
+            "Image disk": f"{vm.disk_size_gib} GiB virtual capacity",
             "Output": f"outputs/{recipe.name}/{recipe.version}/<build-id>/image.{recipe.output.format}",
             "Boot validation": "Required",
         }
         summary = "\n".join(f"  {label:<16}  {value}" for label, value in rows.items())
         self.show_notice(f"Review your image\n{summary}")
-        answer = self.prompt(select("Ready to build?", [
+        return self.prompt(select("Ready to build?", [
             CHOICE("Back to setup", BACK),
             CHOICE("Build image", "build", description="Fetch the selected source and install the chosen packages."),
+            CHOICE("Advanced build settings", "advanced", description="Change build CPU, RAM, or output disk capacity."),
         ], default=BACK, back=False))
-        return plan if answer == "build" else None
 
 
 def guided(project):
@@ -416,20 +453,13 @@ def guided(project):
 
 
 def run_setup(setup):
-    sections = {
-        "output": ("output", setup.output_steps),
-        "vm": ("resources", setup.resource_steps),
-    }
     while True:
         output = setup.output
-        vm = setup.vm_settings()
         selected = setup.prompt(select("Build setup", [
             CHOICE("Starting image", "source", description=setup.source_label()),
             CHOICE("Software", "software", description=setup.software_label()),
             CHOICE("Image name and format", "output",
                    description=f"{output['name']} · {output['version']} · {output['format'].upper()}"),
-            CHOICE("Virtual machine settings", "vm",
-                   description=f"{vm['cpus']} vCPU · {vm['memory_mb']} MiB RAM · {vm['disk_size_gib']} GiB disk"),
             CHOICE("Review and build", "review", description="Check the final settings before starting."),
             CHOICE("Exit", BACK),
         ], back=False), hint="Build a VM image. Choose a section to change its settings.")
@@ -446,6 +476,4 @@ def run_setup(setup):
             except (ValueError, OSError) as error:
                 setup.show_notice(str(error), error=True)
         else:
-            name, steps = sections[selected]
-            values = edit(getattr(setup, name), steps, setup.prompt)
-            setattr(setup, name, values)
+            setup.output = edit(setup.output, setup.output_steps, setup.prompt)

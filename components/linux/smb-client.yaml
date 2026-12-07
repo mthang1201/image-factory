@@ -1,0 +1,7 @@
+id: smb-client
+title: SMB client
+description: Connect to SMB file shares from the command line.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [smbclient]
+rpm_packages: [samba-client]

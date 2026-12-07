@@ -1,0 +1,6 @@
+id: shellcheck
+title: ShellCheck
+description: Check shell scripts for common mistakes.
+version: 1
+supported_adapters: [ubuntu-24.04]
+packages: [shellcheck]

@@ -1,0 +1,6 @@
+id: maven
+title: Apache Maven
+description: Build Java projects and resolve their dependencies.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [maven]

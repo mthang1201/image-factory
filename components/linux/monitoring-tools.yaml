@@ -1,0 +1,6 @@
+id: monitoring-tools
+title: System diagnostics
+description: Inspect CPU and disk activity and list open files.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [sysstat, lsof]

@@ -1,0 +1,6 @@
+id: git
+title: Git
+description: Clone repositories and manage source history.
+version: 1
+supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+packages: [git]
