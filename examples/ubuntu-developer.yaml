@@ -5,9 +5,8 @@ source:
   type: catalog
   id: ubuntu-24.04-amd64
 adapter: ubuntu-24.04
-profile: developer
 customization:
-  packages: [curl]
+  packages: [git, python3, curl]
 build:
   cpus: 2
   memory_mb: 1536

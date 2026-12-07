@@ -4,12 +4,14 @@ from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from pydantic import TypeAdapter
 import questionary
 import typer
+import yaml
 
 from .config import (
-    Component, Digest, MANDATORY, Package, Profile, Recipe, RPM_DISTROS, Slug, WINDOWS,
+    Component, Digest, MANDATORY, Package, Recipe, RPM_DISTROS, Slug, WINDOWS,
     catalog, check_url, input_path, presets, resolve,
 )
 from .discovery import discover, local_images, previous_images
+from .saved_software import SavedSoftware, load_preset, preset_names, save_preset
 
 
 ADAPTER = "ubuntu-24.04"
@@ -114,7 +116,6 @@ class Setup:
         self.images = reviewed.images
         self.guides = reviewed.guides
         self.hosts = reviewed.allowed_https_hosts
-        self.all_profiles = presets(project / "profiles", Profile)
         self.all_components = presets(project / "components/linux", Component)
         self.source = {"mode": "catalog"}
         self.output = {"name": "ubuntu-custom", "version": "1.0.0", "format": "qcow2"}
@@ -129,10 +130,56 @@ class Setup:
 
     def set_software_defaults(self):
         adapter = self.adapter
-        self.profiles = {key: value for key, value in self.all_profiles.items() if adapter in value.supported_adapters}
         self.components = {key: value for key, value in self.all_components.items() if adapter in value.supported_adapters}
-        self.software = {"profile": "developer" if adapter == ADAPTER else "cloud-base",
-                         "components": [], "packages": "", "local_packages": []}
+        self.software = {"components": [], "packages": "", "local_packages": [], "update_os": False}
+        self.software_preset = None
+
+    def software_selection(self):
+        return SavedSoftware.model_validate({**self.software, "packages": self.software["packages"].split()})
+
+    def software_label(self):
+        selected = self.software_selection()
+        count = len(selected.components) + len(selected.packages) + len(selected.local_packages)
+        name = self.software_preset or "Custom"
+        return f"{name} · {count} selected" if count else name
+
+    def edit_software(self):
+        while True:
+            names = preset_names(self.project, self.adapter)
+            action = ask(select("Software", [
+                CHOICE("Custom", "custom", description="Choose optional software and packages."),
+                CHOICE("Load preset", "load", disabled=None if names else "No saved presets for this image"),
+                CHOICE("Save as preset", "save", description="Save the current software choices for another build."),
+            ]))
+            if action is BACK:
+                return
+            if action == "custom":
+                updated = edit(self.software, self.software_steps)
+                if updated != self.software:
+                    self.software = updated
+                    self.software_preset = None
+                continue
+            try:
+                if action == "save":
+                    valid_name = valid_type(Slug, "Use lowercase letters, numbers, dots or hyphens.")
+                    name = ask(field("Preset name", hint="For example, web-server · Esc Back", validate=valid_name))
+                    if name is BACK:
+                        continue
+                    save_preset(self.project, self.adapter, name, self.software_selection())
+                    typer.echo(f"Saved preset {name!r}.")
+                else:
+                    name = ask(select("Load a software preset", names, self.software_preset))
+                    if name is BACK:
+                        continue
+                    saved = load_preset(self.project, self.adapter, name)
+                    incompatible = [item for item in saved.components if item not in self.components]
+                    if incompatible:
+                        raise ValueError(f"Preset includes unavailable components: {', '.join(incompatible)}")
+                    self.software = {**saved.model_dump(), "packages": " ".join(saved.packages)}
+                    typer.echo(f"Loaded preset {name!r}.")
+                self.software_preset = name
+            except (ValueError, OSError, yaml.YAMLError) as error:
+                typer.secho(str(error), fg=typer.colors.RED, err=True)
 
     def edit_source(self):
         next_source = edit(self.source, self.source_steps)
@@ -251,13 +298,9 @@ class Setup:
                 else source["kind"] == "iso")
 
     def software_steps(self, data):
-        choices = [CHOICE(item.title or item.id, item.id, description=item.description)
-                   for item in self.profiles.values()]
-        preset = self.profiles[data["profile"]]
-        included = set(MANDATORY) | set(preset.components)
         add_ons = [(item.id, item.title or item.id, item.description or ", ".join(item.packages_for(self.adapter)))
-                   for item in self.components.values() if item.id not in included]
-        steps = [("profile", lambda: select("Software preset", choices, data["profile"]))]
+                   for item in self.components.values() if item.id not in MANDATORY]
+        steps = []
         if add_ons:
             steps.append(("components", lambda: checklist("Optional software", add_ons, data["components"])))
         rpm = self.adapter in RPM_DISTROS
@@ -269,9 +312,12 @@ class Setup:
         suffix = ".rpm" if rpm else ".deb"
         local = [str(path.relative_to(self.project))
                  for path in discover(self.project, "inputs/packages", {suffix})]
-        if local:
+        package_items = [(path, path, None) for path in local]
+        package_items.extend((path, path, "File unavailable. Deselect it or restore it before building.")
+                             for path in data["local_packages"] if path not in local)
+        if package_items:
             steps.append(("local_packages", lambda: checklist(f"Local {suffix[1:].upper()} packages",
-                         [(path, path, None) for path in local], data["local_packages"])))
+                                                              package_items, data["local_packages"])))
         return steps
 
     def output_steps(self, data):
@@ -311,12 +357,7 @@ class Setup:
             "schema_version": 1,
             "source": source,
             "adapter": self.adapter,
-            "profile": self.software["profile"],
-            "customization": {
-                "components": self.software["components"],
-                "packages": self.software["packages"].split(),
-                "local_packages": self.software["local_packages"],
-            },
+            "customization": self.software_selection().model_dump(),
             "name": self.output["name"], "version": self.output["version"],
             "output": {"format": self.output["format"]},
             "build": {key: int(value) for key, value in self.vm_settings().items()},
@@ -326,7 +367,7 @@ class Setup:
         typer.secho("\nReview your image", bold=True, fg=typer.colors.CYAN)
         rows = {
             "Starting image": self.source_label(),
-            "Software preset": self.profiles[recipe.profile].title or recipe.profile,
+            "Software": self.software_label(),
             ("DNF packages" if self.adapter in RPM_DISTROS else "APT packages"): ", ".join(plan.packages),
             "Local packages": ", ".join(item.path for item in plan.local_packages) or "None",
             "Virtual machine": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM · {vm.disk_size_gib} GiB disk",
@@ -348,21 +389,15 @@ def guided(project):
     typer.secho("\nImage Factory", fg=typer.colors.CYAN, bold=True)
     typer.echo("Build a VM image. Choose a section to change its settings.\n")
     sections = {
-        "software": ("software", setup.software_steps),
         "output": ("output", setup.output_steps),
         "vm": ("resources", setup.resource_steps),
     }
     while True:
-        profile = setup.profiles[setup.software["profile"]]
         output = setup.output
         vm = setup.vm_settings()
-        extra_count = len(setup.software["components"])
-        software = profile.title or profile.id
-        if extra_count:
-            software += f" · {extra_count} selected"
         selected = ask(select("Build setup", [
             CHOICE("Starting image", "source", description=setup.source_label()),
-            CHOICE("Software", "software", description=software),
+            CHOICE("Software", "software", description=setup.software_label()),
             CHOICE("Image name and format", "output",
                    description=f"{output['name']} · {output['version']} · {output['format'].upper()}"),
             CHOICE("Virtual machine settings", "vm",
@@ -374,6 +409,8 @@ def guided(project):
             return None
         if selected == "source":
             setup.edit_source()
+        elif selected == "software":
+            setup.edit_software()
         elif selected == "review":
             try:
                 if (plan := setup.review()) is not None:

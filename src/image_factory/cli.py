@@ -24,7 +24,7 @@ from .wizard import guided
 app = typer.Typer(invoke_without_command=True, no_args_is_help=False,
                   pretty_exceptions_enable=False, help=__doc__)
 show = typer.Typer(no_args_is_help=True)
-app.add_typer(show, name="list", help="List starting images, software presets, and add-ons.")
+app.add_typer(show, name="list", help="List starting images, recipe profiles, and add-ons.")
 RecipeFile = Annotated[Path, typer.Option("-f", "--file", help="Path to a YAML build recipe.")]
 
 
@@ -87,7 +87,7 @@ def images():
 @show.command()
 @command
 def profiles():
-    """List compatible profiles and package presets."""
+    """List profiles accepted by YAML recipes."""
     emit([value.model_dump(exclude_none=True) for value in presets(root() / "profiles", Profile).values()])
 
 

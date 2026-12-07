@@ -8,6 +8,7 @@ __pycache__/
 /cache/
 /work/
 /outputs/
+/software-presets/
 /packer_cache/
 *.pkrvars.hcl
 *.pkrvars.json

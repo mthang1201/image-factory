@@ -21,7 +21,6 @@ Run the CLI from the checkout or set `IMAGE_FACTORY_ROOT` to its absolute path. 
 
 ~~~bash
 image-factory list images
-image-factory list profiles
 image-factory list components
 image-factory plan -f examples/ubuntu-developer.yaml
 image-factory build -f examples/ubuntu-developer.yaml
@@ -29,7 +28,9 @@ image-factory build -f examples/ubuntu-developer.yaml
 
 On a terminal, run `image-factory` or `image-factory build` to open the Linux setup menu. Choose a base under **Starting image → Image catalog**, then edit **Software**, **Image name and format**, or **Virtual machine settings** as needed. Use the arrow keys to move, Enter to choose, Space to toggle software, and Esc or **Back** to return. **Review and build** shows the packages, VM resources, and output path before you start. For scripts and Windows recipes, use `image-factory build -f recipe.yaml`.
 
-Start with the [developer example](examples/ubuntu-developer.yaml). The `cloud-base`, `developer`, and `custom` profiles all include cloud-init and the guest agent. Under **Software → Optional software**, type to filter the list and use Space to select components for your starting image. Options include Node.js and npm, OpenJDK 21, Go, Rust, MySQL, Redis, Podman, and Ansible Core. Docker Engine with Compose v2 is available on Ubuntu. Run `image-factory list components` to see the component IDs and supported adapters for YAML recipes. The `rpm_packages` list, where present, gives the package names used on CentOS Stream and Rocky Linux. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
+Linux builds include cloud-init and the QEMU guest agent. Under **Software → Custom**, type to filter optional components and use Space to select them. Enter any extra package names and choose any local packages to return to **Software**. Select **Save as preset** to name and save those choices, or **Load preset** to reuse them with the same Linux distribution. Presets are stored in the workspace under `software-presets/` and keep software choices and references to local packages. Choose the starting image, output format, and VM resources in their own menus.
+
+Start with the [Ubuntu recipe example](examples/ubuntu-developer.yaml) for a file-based build. Run `image-factory list components` to see component IDs and supported adapters. The `rpm_packages` list, where present, gives the package names used on CentOS Stream and Rocky Linux. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
 
 The image catalog stores direct HTTPS links and SHA-256 checksums. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
 
