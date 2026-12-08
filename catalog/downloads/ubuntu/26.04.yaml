@@ -1,0 +1,16 @@
+cloud:
+  amd64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/resolute/release-20261206/ubuntu-26.04-minimal-cloudimg-amd64.img
+    sha256: 11e6cdb594cad62338f60439bca0d9d2814909597afda0bde36995239d6e0691
+  arm64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/resolute/release-20261206/ubuntu-26.04-minimal-cloudimg-arm64.img
+    sha256: 2ad6ef5430ff0cd53fbd490e56e83294587412c9caae3310095b3a37fe7736c2
+iso:
+  amd64:
+    url: https://releases.ubuntu.com/26.04/ubuntu-26.04.1-live-server-amd64.iso
+    sha256: cc8a95cde20f6ced61a322420de00f10cc3c90ced545daa46cb9c1a117f1d927
+    installer: server-minimized
+  arm64:
+    url: https://cdimage.ubuntu.com/releases/26.04/release/ubuntu-26.04.1-live-server-arm64.iso
+    sha256: af78753c94b924c85c4964c670692a853f7c80299a4064e317edad95462e3168
+    installer: server-minimized

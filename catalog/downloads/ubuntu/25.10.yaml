@@ -1,0 +1,16 @@
+cloud:
+  amd64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/questing/release-20260704/ubuntu-25.10-minimal-cloudimg-amd64.img
+    sha256: c349f0087abd2cf62a94682638b50d32fe7667a8d0773b2a93fe011dcc1ee041
+  arm64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/questing/release-20260704/ubuntu-25.10-minimal-cloudimg-arm64.img
+    sha256: 5f551c75181491a83403cae102542377d5970b98f387da517b48c66b91825df7
+iso:
+  amd64:
+    url: https://releases.ubuntu.com/25.10/ubuntu-25.10-live-server-amd64.iso
+    sha256: dc54870e5261c0abad19f74b8146659d10e625971792bd42d7ecde820b60a1d0
+    installer: server-minimized
+  arm64:
+    url: https://cdimage.ubuntu.com/releases/25.10/release/ubuntu-25.10-live-server-arm64.iso
+    sha256: ecf579664c0be9e4a68ae7b617399ce943c2dee49eb1fcc6702a5671a4f88320
+    installer: server-minimized

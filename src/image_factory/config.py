@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, StrictBool, StrictInt, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, StrictBool, StrictInt, field_validator, model_validator,
+)
 import yaml
 
 
@@ -153,10 +155,47 @@ class ImageGuide(StrictModel):
     url: str
 
 
-class Catalog(StrictModel):
-    images: dict[Slug, CatalogEntry]
+class CatalogSettings(StrictModel):
     allowed_https_hosts: list[str]
     guides: dict[Slug, ImageGuide] = Field(default_factory=dict)
+
+
+class Catalog(CatalogSettings):
+    images: dict[Slug, CatalogEntry]
+
+
+DownloadArchitecture = Literal["amd64", "arm64"]
+SHA512Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{128}$")]
+
+
+class ImageDownload(StrictModel):
+    url: HttpUrl
+    sha256: Digest | None = None
+    sha512: SHA512Digest | None = None
+
+    @model_validator(mode="after")
+    def require_checksum(self):
+        if self.sha256 is None and self.sha512 is None:
+            raise ValueError("A download requires a SHA-256 or SHA-512 checksum")
+        return self
+
+
+class IsoDownload(ImageDownload):
+    installer: Literal["server-minimized", "legacy-netboot", "boot", "minimal-iso", "netinst"]
+
+
+class WindowsEvaluationIso(StrictModel):
+    url: HttpUrl
+    source_page: HttpUrl
+    sha256: Digest | None = None
+    installer: Literal["windows-server-evaluation"]
+
+
+class ReleaseDownloads(StrictModel):
+    status: Literal["testing"] | None = None
+    cloud: dict[DownloadArchitecture, ImageDownload] = Field(default_factory=dict)
+    iso: dict[DownloadArchitecture, IsoDownload | WindowsEvaluationIso] = Field(default_factory=dict)
+    build_images: dict[Slug, CatalogEntry] = Field(default_factory=dict, exclude=True)
 
 
 class Component(StrictModel):
@@ -198,8 +237,21 @@ class Plan:
         }
 
 
+def download_releases(root):
+    directory = root / "catalog" / "downloads"
+    for path in sorted(directory.glob("*/*.yaml")):
+        yield path, ReleaseDownloads.model_validate(load_yaml(path))
+
+
 def catalog(root):
-    return Catalog.model_validate(load_yaml(root / "catalog/images.yaml"))
+    settings = CatalogSettings.model_validate(load_yaml(root / "catalog/settings.yaml"))
+    images = {}
+    for path, release in download_releases(root):
+        for identifier, entry in release.build_images.items():
+            if identifier in images:
+                raise ValueError(f"Duplicate catalog image {identifier!r} in {path}")
+            images[identifier] = entry
+    return Catalog(**settings.model_dump(), images=images)
 
 
 def presets(directory, schema):

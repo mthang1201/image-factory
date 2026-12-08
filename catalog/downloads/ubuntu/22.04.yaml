@@ -1,0 +1,13 @@
+cloud:
+  amd64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/jammy/release-20261203/ubuntu-22.04-minimal-cloudimg-amd64.img
+    sha256: 17fa8b9399d4f47986b42a0949984466e8a4a16c5266423cfeea53f327003ea7
+iso:
+  amd64:
+    url: https://releases.ubuntu.com/22.04/ubuntu-22.04.5-live-server-amd64.iso
+    sha256: 9bc6028870aef3f74f4e16b900008179e78b130e6b0b9a140635434a46aa98b0
+    installer: server-minimized
+  arm64:
+    url: https://cdimage.ubuntu.com/releases/22.04/release/ubuntu-22.04.5-live-server-arm64.iso
+    sha256: eafec62cfe760c30cac43f446463e628fada468c2de2f14e0e2bc27295187505
+    installer: server-minimized

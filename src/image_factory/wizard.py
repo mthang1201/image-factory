@@ -207,7 +207,7 @@ class Setup:
 
     def edit_source(self):
         choices = [questionary.Separator("── Image catalog · download size ──")]
-        for key, entry in self.images.items():
+        for key, entry in sorted(self.images.items(), key=lambda item: item[1].adapter != ADAPTER):
             title = entry.title or key
             if entry.download_bytes is not None:
                 title += f" · {entry.download_bytes / 1_000_000_000:.2f} GB"
@@ -299,7 +299,7 @@ class Setup:
         try:
             check_url(value, self.hosts)
         except ValueError:
-            return "Enter a direct HTTPS URL on a host approved in catalog/images.yaml."
+            return "Enter a direct HTTPS URL on a host approved in catalog/settings.yaml."
         return True
 
     def valid_local(self, value):

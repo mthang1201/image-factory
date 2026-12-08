@@ -15,12 +15,13 @@ python -m pip install .
 image-factory doctor
 ~~~
 
-Run the CLI from the checkout or set `IMAGE_FACTORY_ROOT` to its absolute path. Use the same directory for all invocations on a host so they share a build lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
+The CLI finds the project by looking for `catalog/settings.yaml` in the current directory and its parents, then beside the recipe and its parents, then beside the virtual environment. Set `IMAGE_FACTORY_ROOT` to an absolute path to select a checkout explicitly. Builds in the same checkout share a lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
 
 ## Build an image
 
 ~~~bash
 image-factory list images
+image-factory list downloads
 image-factory list components
 image-factory plan -f examples/ubuntu-developer.yaml
 image-factory build -f examples/ubuntu-developer.yaml
@@ -34,6 +35,20 @@ Start with the [Ubuntu recipe example](examples/ubuntu-developer.yaml) for a fil
 
 The image catalog stores direct HTTPS links, SHA-256 checksums, and download sizes. **Starting image** shows download sizes in GB. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
 
+Image Factory reads `catalog/downloads/<distribution>/<release>.yaml` at runtime. Add approved recipe sources under `build_images` in a release file. The `iso` and `cloud` sections supply the manual download list. Approved HTTPS hosts and guides live in `catalog/settings.yaml`. Verified remote build media are cached under `catalog/cache/<sha256>.iso` or `catalog/cache/<sha256>.img`.
+
+Use `image-factory list downloads` to look up installation media and image downloads by distribution, version, and architecture. The list includes SHA-256 or SHA-512 checksums where recorded. Edit the per-release YAML files under [catalog/downloads](catalog/downloads) to maintain this list. These links are for manual download. Use `image-factory list images` for sources available to build recipes.
+
+For Ubuntu ISO entries marked `server-minimized`, select **Ubuntu Server (minimized)** in the live installer. Entries marked `legacy-netboot` use the older `mini.iso` installer and fetch packages over the network. For CentOS Stream Boot ISOs, use a network installation source and select **Minimal Install** under **Software Selection → Base Environment**. CentOS Stream 10 on amd64 requires an x86-64-v3 CPU or VM CPU model.
+
+The `centos` group also includes CentOS Stream 9 and 10 GenericCloud QCOW2 disks for amd64 and arm64.
+
+AlmaLinux and Rocky Linux entries marked `minimal-iso` use the distribution's Minimal ISO for local installation.
+
+Debian entries include Netinst ISOs and GenericCloud QCOW2 disks. For a minimal Netinst installation, clear the desktop environment in **Software selection**. Debian 14 (Forky) entries are testing builds. Its Netinst URLs track weekly builds, so compare the saved checksums with Debian's current `SHA256SUMS` before using those links.
+
+The `windows-server` group lists English (United States) x64 Evaluation ISOs. Each entry includes a Microsoft source page for locating the media.
+
 The catalog pins Canonical's [Ubuntu Noble cloud image release 20261017](https://cloud-images.ubuntu.com/releases/noble/release-20261017/). Its digest was verified against Canonical's signed `SHA256SUMS`. To use a reviewed local disk, replace the example's source mapping.
 
 ~~~yaml
@@ -45,7 +60,7 @@ source:
 
 A local source can reference an image from a validated run under `outputs/`. All local inputs must reside inside the workspace without symlinks. Choose Ubuntu 24.04 amd64 cloud disks that support the adapter's BIOS and VirtIO devices and accept fresh NoCloud metadata. The worker inspects the private copy with `qemu-img` before handing it to Packer.
 
-For a remote disk, set `source.type: url`, `source.kind: disk`, `source.url` to a direct HTTPS URL from an approved host in `catalog/images.yaml`, and `source.sha256` to a trusted digest. Use approved media and packages because they execute on the worker or in its guest.
+For a remote disk, set `source.type: url`, `source.kind: disk`, `source.url` to a direct HTTPS URL from an approved host in `catalog/settings.yaml`, and `source.sha256` to a trusted digest. Use approved media and packages because they execute on the worker or in its guest.
 
 Add reviewed DEBs under `inputs/packages/` and select them in the recipe.
 

@@ -107,17 +107,17 @@ build {
   }
 
   provisioner "file" {
-    source      = var.inputs_dir == "" ? "${path.root}/../disk/defaults/" : "${var.inputs_dir}/"
+    source      = var.inputs_dir == "" ? "${path.root}/../../disk/defaults/" : "${var.inputs_dir}/"
     destination = "/tmp/image-factory-inputs/"
   }
 
   provisioner "file" {
-    source      = "${path.root}/../disk/finalize.sh"
+    source      = "${path.root}/../../disk/finalize.sh"
     destination = "/tmp/image-factory-finalize"
   }
 
   provisioner "shell" {
-    script = "${path.root}/../disk/provision.sh"
+    script = "${path.root}/../../disk/provision.sh"
   }
 
   post-processor "manifest" {

@@ -177,7 +177,7 @@ def acquire(root, plan, scratch, log):
         subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
                        check=True)
     else:
-        cached = directory(root / "cache") / f"{expected}{suffix}"
+        cached = directory(root / "catalog" / "cache") / f"{expected}{suffix}"
         if (cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= max_bytes
                 and sha256(cached) == expected):
             shutil.copyfile(cached, source)
@@ -235,13 +235,16 @@ def prepare_inputs(root, plan, scratch):
     return inputs
 
 
-def template_directory(root, plan):
-    adapter = "ubuntu-24.04" if plan.recipe.adapter in RPM_DISTROS else plan.recipe.adapter
-    return root / "templates" / adapter / plan.source["kind"]
+def template_directory(root, adapter, kind):
+    templates = root / "templates"
+    if adapter == WINDOWS:
+        return templates / "windows" / "iso" / "server-2022"
+    linux = templates / "linux" / kind
+    return linux if kind == "disk" else linux / adapter
 
 
 def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware):
-    template = template_directory(root, plan)
+    template = template_directory(root, plan.recipe.adapter, plan.source["kind"])
     variables = {
         "source_image": str(source), "source_sha256": plan.source["sha256"],
         "work_dir": str(work), "firmware": firmware, **guest_vars,
@@ -279,7 +282,7 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
     if windows is not None:
         check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE)
         options = {
-            "boot_guest": partial(boot_windows, template=root / "templates" / WINDOWS / "iso",
+            "boot_guest": partial(boot_windows, template=template_directory(root, WINDOWS, "iso"),
                                   settings=windows, disk_reserve=WINDOWS_DISK_RESERVE,
                                   overlay_min=WINDOWS_OVERLAY_MIN),
             "identity_fields": ("hostname", "machine_sid"),
@@ -295,7 +298,7 @@ def run_build(root, plan):
     host = doctor()
     recipe = plan.recipe
     firmware = host["tools"]["firmware"]["path"]
-    template = template_directory(root, plan)
+    template = template_directory(root, recipe.adapter, plan.source["kind"])
     windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus,
                "memory_mb": recipe.build.memory_mb} if recipe.windows else None
     if any(character in str(root) for character in ",\r\n"):
@@ -356,8 +359,10 @@ def run_build(root, plan):
                 scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter,
             )
             template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
+            template_base = template.parent
             if plan.source["kind"] == "iso" and not windows:
-                disk_template = template.parent / "disk"
+                disk_template = template_directory(root, recipe.adapter, "disk")
+                template_base = disk_template.parent
                 template_files.extend(disk_template / file for file in (
                     "provision.sh", "finalize.sh", "defaults/packages",
                 ))
@@ -365,7 +370,7 @@ def run_build(root, plan):
                 "schema_version": 1, "build_id": build_id, "started_at": started,
                 "finished_at": timestamp(), "host": host, "disk_model": "virtio",
                 "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
-                "template_files": {str(file.relative_to(template.parent)): sha256(file)
+                "template_files": {str(file.relative_to(template_base)): sha256(file)
                                    for file in template_files},
                 "source": plan.source, "components": plan.components,
                 "profile_version": plan.profile_version, "installed_packages": inventory,

@@ -1,0 +1,11 @@
+allowed_https_hosts:
+- cloud-images.ubuntu.com
+- releases.ubuntu.com
+- cloud.centos.org
+- download.rockylinux.org
+- software-static.download.prss.microsoft.com
+guides:
+  octavia-amphora:
+    title: OpenStack Octavia Amphora
+    description: Build an HAProxy appliance for your Octavia release with diskimage-builder.
+    url: https://docs.openstack.org/octavia/latest/admin/amphora-image-build.html

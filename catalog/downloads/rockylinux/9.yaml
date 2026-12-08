@@ -1,0 +1,22 @@
+cloud: {}
+iso:
+  amd64:
+    url: https://download.rockylinux.org/pub/rocky/9.9/isos/x86_64/Rocky-9.9-20261112.0-x86_64-minimal.iso
+    sha256: 56772c6c07464ea8e55b64cb5ec2448d16e1b4673b8041678dacfd540131401c
+    installer: minimal-iso
+  arm64:
+    url: https://download.rockylinux.org/pub/rocky/9.9/isos/aarch64/Rocky-9.9-20261112.0-aarch64-minimal.iso
+    sha256: 8e0376c4cf4e17b5f16024adbcae18d0bc56c58b5e6062be8053af302b7ea7e2
+    installer: minimal-iso
+build_images:
+  rocky-linux-9-amd64:
+    title: Rocky Linux 9 Cloud Image
+    description: Start from the Rocky Linux 9 GenericCloud Base disk.
+    adapter: rocky-linux-9
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://download.rockylinux.org/pub/rocky/9.9/images/x86_64/Rocky-9-GenericCloud-Base-9.9-20261112.0.x86_64.qcow2
+    sha256: 4f88f4209de50813d8054ab97309e7169a580206a0c4ea04f375d36c4846d50e
+    download_bytes: 649199616

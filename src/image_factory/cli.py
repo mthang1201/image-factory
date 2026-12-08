@@ -13,7 +13,7 @@ import typer
 import yaml
 
 from .artifacts import lock, output_path, released_image
-from .config import Component, Profile, Recipe, catalog, load_yaml, presets, resolve
+from .config import Component, Profile, Recipe, catalog, download_releases, load_yaml, presets, resolve
 from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
                      doctor as check_host, resources, run_build, verify_artifact)
 from .validation import check_disk, disk_info
@@ -24,7 +24,7 @@ from .wizard import guided
 app = typer.Typer(invoke_without_command=True, no_args_is_help=False,
                   pretty_exceptions_enable=False, help=__doc__)
 show = typer.Typer(no_args_is_help=True)
-app.add_typer(show, name="list", help="List starting images, recipe profiles, and add-ons.")
+app.add_typer(show, name="list", help="List starting images, download links, recipe profiles, and add-ons.")
 RecipeFile = Annotated[Path, typer.Option("-f", "--file", help="Path to a YAML build recipe.")]
 
 
@@ -46,8 +46,26 @@ def command(func):
     return invoke
 
 
-def root():
-    return Path(os.environ.get("IMAGE_FACTORY_ROOT", ".")).resolve()
+def root(recipe: Path | None = None):
+    configured = os.environ.get("IMAGE_FACTORY_ROOT")
+    if configured:
+        project = Path(configured).resolve()
+        if not (project / "catalog" / "settings.yaml").is_file():
+            raise ValueError(f"IMAGE_FACTORY_ROOT has no catalog/settings.yaml: {project}")
+        return project
+
+    working = Path.cwd().resolve()
+    candidates = [working, *working.parents]
+    if recipe is not None:
+        recipe_directory = recipe.resolve().parent
+        candidates.extend([recipe_directory, *recipe_directory.parents])
+    if sys.prefix != sys.base_prefix:
+        candidates.append(Path(sys.prefix).resolve().parent)
+
+    for project in candidates:
+        if (project / "catalog" / "settings.yaml").is_file():
+            return project
+    raise ValueError("Image Factory catalog not found. Run from a checkout or set IMAGE_FACTORY_ROOT.")
 
 
 def emit(value):
@@ -86,6 +104,16 @@ def images():
 
 @show.command()
 @command
+def downloads():
+    """List image download links by distribution and release."""
+    distributions = {}
+    for path, release in download_releases(root()):
+        distributions.setdefault(path.parent.name, {})[path.stem] = release.model_dump(mode="json", exclude_none=True)
+    emit(distributions)
+
+
+@show.command()
+@command
 def profiles():
     """List profiles accepted by YAML recipes."""
     emit([value.model_dump(exclude_none=True) for value in presets(root() / "profiles", Profile).values()])
@@ -113,7 +141,7 @@ def show_plan(project, plan):
 @command
 def plan(file: RecipeFile):
     """Preview a saved recipe without downloading files or starting a VM."""
-    project = root()
+    project = root(file)
     show_plan(project, resolve(project, read_recipe(file)))
 
 
@@ -143,7 +171,7 @@ def interactive_build(project):
 def build(file: Annotated[Path | None, typer.Option("-f", "--file",
     help="Path to a YAML build recipe.")] = None):
     """Set up a Linux image interactively or build from a YAML recipe."""
-    project = root()
+    project = root(file)
     if file is not None:
         execute_plan(project, resolve(project, read_recipe(file)))
         return
@@ -156,7 +184,7 @@ def build(file: Annotated[Path | None, typer.Option("-f", "--file",
 @command
 def rebuild(file: Path):
     """Build a new image from a saved recipe."""
-    project = root()
+    project = root(file)
     execute_plan(project, resolve(project, read_recipe(file)))
 
 

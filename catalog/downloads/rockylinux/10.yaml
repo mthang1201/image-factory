@@ -1,0 +1,10 @@
+cloud: {}
+iso:
+  amd64:
+    url: https://download.rockylinux.org/pub/rocky/10.3/isos/x86_64/Rocky-10.3-20261113.0-x86_64-minimal.iso
+    sha256: 878a3f92281d3eb91ca9d1a195794d47b5bce4e02a85f351c606709e98481cc4
+    installer: minimal-iso
+  arm64:
+    url: https://download.rockylinux.org/pub/rocky/10.3/isos/aarch64/Rocky-10.3-20261113.0-aarch64-minimal.iso
+    sha256: 8d6c133ce49897e2ca5d29bfa223abd392a19e252887bc92c5f18791e73b2668
+    installer: minimal-iso

@@ -1,0 +1,10 @@
+cloud: {}
+iso:
+  amd64:
+    url: https://repo.almalinux.org/almalinux/9.9/isos/x86_64/AlmaLinux-9.9-x86_64-minimal.iso
+    sha256: 0a0929bd4bbad481fe30066278aa66534a1d7a219a39c0495f0d51f82511bfd5
+    installer: minimal-iso
+  arm64:
+    url: https://repo.almalinux.org/almalinux/9.9/isos/aarch64/AlmaLinux-9.9-aarch64-minimal.iso
+    sha256: 8e7b3399932922312a6378d95bf473aefa9ec2102e46f5b7f36d18efbf9d217e
+    installer: minimal-iso

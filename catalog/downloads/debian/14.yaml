@@ -1,0 +1,17 @@
+status: testing
+cloud:
+  amd64:
+    url: https://cloud.debian.org/images/cloud/forky/daily/20261207-2685/debian-14-genericcloud-amd64-daily-20261207-2685.qcow2
+    sha512: 14d94724ab9e23b18226948528f7f4833692a33557f6f038177af80545ca0c8395c297e38d879cb1091abac01334ed120fe379bafff84070ceedc6a4fc161861
+  arm64:
+    url: https://cloud.debian.org/images/cloud/forky/daily/20261207-2685/debian-14-genericcloud-arm64-daily-20261207-2685.qcow2
+    sha512: 6cfea29a9df22ec8a651d5de2e92d27e9d89ff52dff753c6defb688d2989a50b10b942fdbcc23b4a4fa9758cc532e8cbb559ab34666bb19208b4217279116362
+iso:
+  amd64:
+    url: https://cdimage.debian.org/cdimage/weekly-builds/amd64/iso-cd/debian-testing-amd64-netinst.iso
+    sha256: 9ea4e7143c3e175b84bdbe91b90c824b6e0ba535a0a0413b89d428036726ff45
+    installer: netinst
+  arm64:
+    url: https://cdimage.debian.org/cdimage/weekly-builds/arm64/iso-cd/debian-testing-arm64-netinst.iso
+    sha256: af50d2b87f71bc84a6a78980010ed6219af7f6f40925e148f0e76af63f3ea7a1
+    installer: netinst

@@ -1,0 +1,6 @@
+cloud: {}
+iso:
+  amd64:
+    url: https://software-static.download.prss.microsoft.com/pr/download/Windows_Server_2016_Datacenter_EVAL_en-us_14393_refresh.ISO
+    source_page: https://www.microsoft.com/en-us/evalcenter/download-windows-server-2016
+    installer: windows-server-evaluation

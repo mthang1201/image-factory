@@ -1,0 +1,39 @@
+cloud:
+  amd64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/ubuntu-24.04-minimal-cloudimg-amd64.img
+    sha256: 104057a8e744fa36b713544e6b8e73dc7af2ecbfd4fc24914b518b708906041d
+  arm64:
+    url: https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/ubuntu-24.04-minimal-cloudimg-arm64.img
+    sha256: 2918d259f1cf0139b452a6c77d780bda5bffd32368f9065931273947737910f7
+iso:
+  amd64:
+    url: https://releases.ubuntu.com/24.04/ubuntu-24.04.5-live-server-amd64.iso
+    sha256: 97f3d7ffb032c3eb3b23d2c8be9cc76e60c2c1f2c0146ba5ba9fe01cafae0fd8
+    installer: server-minimized
+  arm64:
+    url: https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.5-live-server-arm64.iso
+    sha256: f12484464c7d4d73e2167e0a7dbda1e669f8fae9bcf778dc0944937034b320cb
+    installer: server-minimized
+build_images:
+  ubuntu-24.04-amd64:
+    title: Ubuntu 24.04 LTS Cloud Image
+    description: Start from a preinstalled Ubuntu disk.
+    adapter: ubuntu-24.04
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+    sha256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+    download_bytes: 621284352
+  ubuntu-24.04-server-amd64-iso:
+    title: Ubuntu Server 24.04.4 LTS Installer
+    description: Install Ubuntu Server unattended from the official ISO.
+    adapter: ubuntu-24.04
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://releases.ubuntu.com/24.04/ubuntu-24.04.4-live-server-amd64.iso
+    sha256: e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433
+    download_bytes: 3405469696
