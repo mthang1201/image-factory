@@ -217,6 +217,8 @@ class Setup:
         if not groups:
             self.show_notice("No download links in the catalog.")
             return
+        build_sources = {(entry.kind, entry.architecture, entry.url, entry.sha256): identifier
+                         for identifier, entry in self.images.items()}
 
         def steps(draft):
             prompts = [("distribution", lambda: select("Choose a distribution", sorted(groups), draft.get("distribution")))]
@@ -236,32 +238,32 @@ class Setup:
                 return prompts
 
             choices = []
-            for kind, media in (("ISO", release.iso), ("Cloud disk", release.cloud)):
+            for kind, title, media in (("iso", "ISO", release.iso), ("disk", "Cloud disk", release.cloud)):
                 for architecture, image in media.items():
-                    extension = PurePosixPath(image.url.path or "").suffix if kind == "Cloud disk" else ""
-                    label = f"{kind} {extension}".strip()
-                    label = f"{label} · {architecture}"
-                    choices.append(CHOICE(label, (label, image)))
+                    extension = PurePosixPath(image.url.path or "").suffix if kind == "disk" else ""
+                    label = f"{title} {extension}".strip() + f" · {architecture}"
+                    identifier = build_sources.get((kind, architecture, str(image.url), image.sha256))
+                    availability = "Download only"
+                    if identifier:
+                        availability = "Windows recipe" if self.images[identifier].adapter == WINDOWS else "Build source"
+                    choices.append(CHOICE(f"{label} · {availability}", (label, image, identifier)))
             prompts.append(("image", lambda: select("Choose an image", choices)))
             return prompts
 
         selected = edit({}, steps, self.prompt)
         if not selected:
             return
-        label, image = selected["image"]
+        label, image, identifier = selected["image"]
+        if identifier:
+            self.show_notice(f"Selected {selected['distribution']} {selected['version']} · {label} as starting image.")
+            return identifier
         details = image.model_dump(exclude_none=True)
-        lines = [f"{selected['distribution']} {selected['version']} · {label}", "Manual download", str(image.url)]
+        lines = [f"{selected['distribution']} {selected['version']} · {label}",
+                 "Download only. Choose an entry marked Build source for this build.", str(image.url)]
         for key, title in (("sha256", "SHA-256"), ("sha512", "SHA-512"), ("source_page", "Source page")):
             if key in details:
                 lines.append(f"{title}  {details[key]}")
         self.show_notice("\n".join(lines))
-        for identifier, source in self.images.items():
-            if source.url == str(image.url) and source.sha256 == image.sha256:
-                action = self.prompt(select("Image source", [
-                    CHOICE("Use as starting image", "use"),
-                    CHOICE("Done", BACK),
-                ], default=BACK, back=False))
-                return identifier if action == "use" else None
 
     def edit_source(self):
         choices = [
@@ -461,9 +463,11 @@ class Setup:
     def review(self):
         source = self.selected_source()
         if source is None:
-            self.show_notice("Choose a starting image before reviewing.")
+            self.show_notice("Choose a build source, local file, or download URL before reviewing.")
             self.edit_source()
-            return None
+            source = self.selected_source()
+            if source is None:
+                return None
         while True:
             plan = self.review_plan(source)
             action = self.review_action(plan)
