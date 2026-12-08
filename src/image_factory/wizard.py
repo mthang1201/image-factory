@@ -1,5 +1,7 @@
 """Interactive Linux build setup."""
 
+from pathlib import PurePosixPath
+
 from prompt_toolkit.application import get_app_session
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from pydantic import TypeAdapter
@@ -171,6 +173,7 @@ class Setup:
         while True:
             names = preset_names(self.project, self.adapter)
             action = self.prompt(select("Software", [
+                *(CHOICE(package, disabled="Included automatically") for package in MANDATORY),
                 CHOICE("Custom", "custom", description="Choose optional software and packages."),
                 CHOICE("Load preset", "load", disabled=None if names else "No saved presets for this image"),
                 CHOICE("Save as preset", "save", description="Save the current software choices for another build."),
@@ -208,46 +211,60 @@ class Setup:
     def browse_downloads(self):
         groups = {}
         for path, release in download_releases(self.project):
-            distribution = path.parent.name
-            release_name = f"{distribution} {path.stem}"
-            if release.status:
-                release_name += f" ({release.status})"
-            for kind, media in (("ISO", release.iso), ("Cloud disk", release.cloud)):
-                for architecture, image in media.items():
-                    label = f"{release_name} · {kind} · {architecture}"
-                    choice = CHOICE(label, (label, image))
-                    groups.setdefault(distribution, []).append(choice)
+            if release.iso or release.cloud:
+                groups.setdefault(path.parent.name, {})[path.stem] = release
 
         if not groups:
             self.show_notice("No download links in the catalog.")
             return
 
-        distribution = None
-        while True:
-            distribution = self.prompt(select("Choose a distribution", sorted(groups), distribution))
-            if distribution is BACK:
-                return
-            selected = self.prompt(select("Choose an image for manual download", groups[distribution]))
-            if selected is BACK:
-                continue
-            label, image = selected
-            details = image.model_dump(exclude_none=True)
-            lines = [label, "Manual download", str(image.url)]
-            for key, title in (("sha256", "SHA-256"), ("sha512", "SHA-512"), ("source_page", "Source page")):
-                if key in details:
-                    lines.append(f"{title}  {details[key]}")
-            self.show_notice("\n".join(lines))
+        def steps(draft):
+            prompts = [("distribution", lambda: select("Choose a distribution", sorted(groups), draft.get("distribution")))]
+            distribution = draft.get("distribution")
+            if distribution is None:
+                return prompts
+
+            releases = groups[distribution]
+            versions = sorted(releases, key=lambda version: tuple(
+                int(part) if part.isdecimal() else -1 for part in version.split(".")
+            ), reverse=True)
+            versions = [CHOICE(f"{version} ({releases[version].status})" if releases[version].status else version, version)
+                        for version in versions]
+            prompts.append(("version", lambda: select("Choose a version", versions, draft.get("version"))))
+            release = releases.get(draft.get("version"))
+            if release is None:
+                return prompts
+
+            choices = []
+            for kind, media in (("ISO", release.iso), ("Cloud disk", release.cloud)):
+                for architecture, image in media.items():
+                    extension = PurePosixPath(image.url.path or "").suffix if kind == "Cloud disk" else ""
+                    label = f"{kind} {extension}".strip()
+                    label = f"{label} · {architecture}"
+                    choices.append(CHOICE(label, (label, image)))
+            prompts.append(("image", lambda: select("Choose an image", choices)))
+            return prompts
+
+        selected = edit({}, steps, self.prompt)
+        if not selected:
             return
+        label, image = selected["image"]
+        details = image.model_dump(exclude_none=True)
+        lines = [f"{selected['distribution']} {selected['version']} · {label}", "Manual download", str(image.url)]
+        for key, title in (("sha256", "SHA-256"), ("sha512", "SHA-512"), ("source_page", "Source page")):
+            if key in details:
+                lines.append(f"{title}  {details[key]}")
+        self.show_notice("\n".join(lines))
+        for identifier, source in self.images.items():
+            if source.url == str(image.url) and source.sha256 == image.sha256:
+                action = self.prompt(select("Image source", [
+                    CHOICE("Use as starting image", "use"),
+                    CHOICE("Done", BACK),
+                ], default=BACK, back=False))
+                return identifier if action == "use" else None
 
     def edit_source(self):
-        choices = [questionary.Separator("── Build sources · download size ──")]
-        for key, entry in sorted(self.images.items(), key=lambda item: item[1].adapter != ADAPTER):
-            title = entry.title or key
-            if entry.download_bytes is not None:
-                title += f" · {entry.download_bytes / 1_000_000_000:.2f} GB"
-            choices.append(CHOICE(title, ("catalog", key), description=entry.description))
-        choices.extend([
-            questionary.Separator("── Other sources and guides ──"),
+        choices = [
             CHOICE("Browse image downloads", ("downloads", None),
                    description="Look up image URLs and checksums by distribution and architecture."),
             CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),
@@ -255,7 +272,7 @@ class Setup:
             CHOICE("Previous build", ("previous", None),
                    disabled=None if next(previous_images(self.project, ADAPTER), None) else "No validated Ubuntu builds",
                    description="Use a validated Ubuntu image."),
-        ])
+        ]
         choices.extend(CHOICE(guide.title, ("guide", key), description=guide.description)
                        for key, guide in self.guides.items())
         current = (self.source["mode"], self.source.get("catalog_id"))
@@ -264,12 +281,14 @@ class Setup:
             if selected is BACK:
                 return
             mode, key = selected
+            if mode == "downloads":
+                key = self.browse_downloads()
+                if key is None:
+                    return
+                mode = "catalog"
             if mode == "catalog":
                 next_source = {"mode": mode, "catalog_id": key}
                 break
-            if mode == "downloads":
-                self.browse_downloads()
-                return
             if mode == "guide":
                 guide = self.guides[key]
                 self.show_notice(f"{guide.title}\n{guide.description}\n{guide.url}")
