@@ -1,6 +1,7 @@
 """Find eligible input files and completed images."""
 
 from .artifacts import released_image
+from .config import DISK_SUFFIXES
 
 
 def discover(project, folder, suffixes):
@@ -12,11 +13,11 @@ def discover(project, folder, suffixes):
 
 
 def local_images(project):
-    return discover(project, "inputs/images", {".img", ".qcow2", ".raw", ".iso"})
+    return discover(project, "inputs/images", (*DISK_SUFFIXES, ".iso"))
 
 
 def previous_images(project, adapter=None):
-    for path in discover(project, "outputs", {".qcow2", ".raw"}):
+    for path in discover(project, "outputs", DISK_SUFFIXES):
         try:
             manifest, image = released_image(path.parent)
             if (path == image and manifest["validation"] == "passed"

@@ -6,6 +6,8 @@ import fcntl
 import json
 from pathlib import Path
 
+from .config import DISK_FORMATS
+
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
@@ -45,9 +47,13 @@ def released_image(path, *, require_validated=False):
     if require_validated and (status["status"] != "succeeded" or manifest["validation"] != "passed"):
         raise ValueError("Previous sources must be validated outputs")
     artifact = manifest["artifact"]
-    image = path / f"image.{artifact['format']}"
-    if (artifact["format"] not in {"qcow2", "raw"} or artifact["path"] != image.name
-            or image.is_symlink() or not image.is_file()):
+    disk_format = artifact["format"]
+    filename = artifact["path"]
+    valid_names = ("image.raw", "image.img") if disk_format == "raw" else (f"image.{disk_format}",)
+    if disk_format not in DISK_FORMATS or filename not in valid_names:
+        raise ValueError("Invalid artifact path in manifest")
+    image = path / filename
+    if image.is_symlink() or not image.is_file():
         raise ValueError("Invalid artifact path in manifest")
     return manifest, image
 

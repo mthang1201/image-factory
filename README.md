@@ -1,6 +1,6 @@
 # Image Factory
 
-Image Factory builds standalone amd64 VM disks with Packer and QEMU/KVM. Use a YAML recipe to produce a QCOW2 or RAW disk with packages, checksums, and provenance. The Linux setup menu supports Ubuntu 24.04, CentOS Stream 9, and Rocky Linux 9. Windows Server 2022 starts from an installation ISO.
+Image Factory builds standalone amd64 VM disks with Packer and QEMU/KVM. Use a YAML recipe to produce a QCOW2, RAW, IMG, VDI, or VMDK disk with packages, checksums, and provenance. The Linux setup menu supports Ubuntu 24.04, CentOS Stream 9, and Rocky Linux 9. Windows Server 2022 starts from an installation ISO.
 
 ## Install
 
@@ -34,6 +34,8 @@ On a terminal, run `image-factory` or `image-factory build` to open the Linux se
 Start with the [Ubuntu recipe example](examples/ubuntu-developer.yaml) for a file-based build. Run `image-factory list components` to see component IDs and supported adapters. The `rpm_packages` list, where present, gives the package names used on CentOS Stream and Rocky Linux. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
 
 The build catalog stores direct HTTPS links, SHA-256 checksums, and download sizes. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
+
+Set **Image name and format → Disk format** or the recipe's `output.format` to `qcow2`, `raw`, `img`, `vdi`, or `vmdk`. IMG saves RAW data with an `.img` extension. Use VDI as an existing VirtualBox hard disk or the single-file VMDK as an existing VMware Workstation or Fusion hard disk. Keep the build's x86-64 guest and BIOS boot mode when configuring the VM. ESXi can require a disk import. Image Factory verifies exported disks with QEMU/KVM. Use ISO for installation media in the recipe's `source`.
 
 Image Factory reads `catalog/downloads/<distribution>/<release>.yaml` at runtime. Add approved recipe sources under `build_images` in a release file. The `iso` and `cloud` sections supply the manual download list. Approved HTTPS hosts and guides live in `catalog/settings.yaml`. Verified remote build media are cached under `catalog/cache/<sha256>.iso` or `catalog/cache/<sha256>.img`.
 

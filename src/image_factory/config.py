@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -17,9 +17,12 @@ Package = Annotated[str, StringConstraints(
     pattern=r"^[a-z0-9][a-z0-9+.-]*(?::amd64)?(?:=[a-zA-Z0-9][a-zA-Z0-9.+:~\-]*)?$"
 )]
 Adapter = Literal["ubuntu-24.04", "centos-stream-9", "rocky-linux-9", "windows-server-2022"]
-DiskFormat = Literal["qcow2", "raw"]
+DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
+DiskOutput = Literal[DiskFormat, "img"]
+DISK_FORMATS = get_args(DiskFormat)
+DISK_SUFFIXES = tuple(f".{kind}" for kind in get_args(DiskOutput))
 SourceKind = Literal["disk", "iso"]
-SourceFormat = Literal["qcow2", "raw", "iso"]
+SourceFormat = Literal[DiskFormat, "iso"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
 WINDOWS = "windows-server-2022"
 RPM_DISTROS = {"centos-stream-9": "centos", "rocky-linux-9": "rocky"}
@@ -96,7 +99,11 @@ class Resources(StrictModel):
 
 
 class Output(StrictModel):
-    format: DiskFormat = "qcow2"
+    format: DiskOutput = "qcow2"
+
+    @property
+    def disk_format(self) -> DiskFormat:
+        return "raw" if self.format == "img" else self.format
 
 
 class Validation(StrictModel):
@@ -315,7 +322,7 @@ def resolve(root, recipe):
         if source.kind == "iso":
             path = input_path(root, source.path, ("inputs/images",), (".iso",))
         else:
-            path = input_path(root, source.path, ("inputs/images", "outputs"), (".img", ".qcow2", ".raw"))
+            path = input_path(root, source.path, ("inputs/images", "outputs"), DISK_SUFFIXES)
         if path.is_relative_to(root / "outputs"):
             from .artifacts import released_image
             manifest, image = released_image(path.parent, require_validated=True)

@@ -17,7 +17,7 @@ import uuid
 import yaml
 
 from .artifacts import directory, lock, released_image, timestamp, write_json
-from .config import LocalSource, Resolution, RPM_DISTROS, WINDOWS
+from .config import DISK_SUFFIXES, LocalSource, Resolution, RPM_DISTROS, WINDOWS
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
 
@@ -245,10 +245,12 @@ def template_directory(root, adapter, kind):
 
 def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware):
     template = template_directory(root, plan.recipe.adapter, plan.source["kind"])
+    output = plan.recipe.output
+    packer_format = output.disk_format if output.disk_format in {"raw", "qcow2"} else "qcow2"
     variables = {
         "source_image": str(source), "source_sha256": plan.source["sha256"],
         "work_dir": str(work), "firmware": firmware, **guest_vars,
-        "output_format": plan.recipe.output.format, **plan.recipe.build.model_dump(),
+        "output_format": packer_format, **plan.recipe.build.model_dump(),
     }
     var_file = scratch / "build.pkrvars.json"
     write_json(var_file, variables)
@@ -264,16 +266,36 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
                log, env=env, cwd=scratch, inventory=inventory, secret=guest_vars.get("winrm_password"))
     manifest = json.loads((work / "packer-manifest.json").read_text())
     files = [Path(entry["name"]).resolve() for build in manifest["builds"] for entry in build["files"]]
-    name = f"image.{plan.recipe.output.format}"
-    disk = work / "disk" / name
+    disk = work / "disk" / f"image.{packer_format}"
     if files != [disk] or disk.is_symlink() or not disk.is_file():
         raise ValueError("Packer manifest did not identify the expected standalone image")
     if not inventory:
         raise ValueError("Provisioning did not record the verified guest packages")
-    image = work / name
+    extension = output.format if output.disk_format == packer_format else packer_format
+    image = work / f"image.{extension}"
     disk.rename(image)
     shutil.rmtree(work / "disk")
     return image
+
+
+def export_disk(image, disk_format, size, log, *, reserve=GIB):
+    check_disk(disk_info(image), "qcow2", size)
+    mapping = json.loads(subprocess.check_output(["qemu-img", "map", "--output=json", "-f", "qcow2", image]))
+    # Round each written range up to the target allocation unit.
+    unit = 1024**2 if disk_format == "vdi" else 64 * 1024
+    allocated = 0
+    for span in mapping:
+        if not span["zero"]:
+            first_block = span["start"] // unit
+            end_block = (span["start"] + span["length"] + unit - 1) // unit
+            allocated += (end_block - first_block) * unit
+    check_free_space(image.parent, min(allocated, size) + reserve)
+    converted = image.with_suffix(f".{disk_format}")
+    options = ["-o", "subformat=monolithicSparse"] if disk_format == "vmdk" else []
+    stream(["qemu-img", "convert", "-f", "qcow2", "-O", disk_format, *options, str(image), str(converted)], log)
+    stream(["qemu-img", "compare", "-q", "-f", "qcow2", "-F", disk_format, str(image), str(converted)], log)
+    image.unlink()
+    return converted
 
 
 def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmware,
@@ -297,6 +319,8 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
 def run_build(root, plan):
     host = doctor()
     recipe = plan.recipe
+    disk_format = recipe.output.disk_format
+    disk_size = recipe.build.disk_size_gib * GIB
     firmware = host["tools"]["firmware"]["path"]
     template = template_directory(root, recipe.adapter, plan.source["kind"])
     windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus,
@@ -352,9 +376,14 @@ def run_build(root, plan):
                         (work / file).unlink(missing_ok=True)
                 if original and sha256(original) != plan.source["sha256"]:
                     raise ValueError("Original local source changed during the build")
+            if disk_format in {"vdi", "vmdk"}:
+                update("converting")
+                with (work / "build.log").open("a") as log:
+                    reserve = WINDOWS_DISK_RESERVE if windows else GIB
+                    image = export_disk(image, disk_format, disk_size, log, reserve=reserve)
             update("validating")
             result = verify_artifact(
-                root, image, recipe.output.format, recipe.build.disk_size_gib * GIB,
+                root, image, disk_format, disk_size,
                 boot_test=recipe.validation.boot_test, installed=inventory,
                 scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter,
             )
@@ -376,9 +405,9 @@ def run_build(root, plan):
                 "profile_version": plan.profile_version, "installed_packages": inventory,
                 **({"windows": windows} if windows else {}),
                 "validation": result["status"],
-                "artifact": {"path": image.name, "format": recipe.output.format,
+                "artifact": {"path": image.name, "format": disk_format,
                              "size_bytes": image.stat().st_size,
-                             "virtual_size": recipe.build.disk_size_gib * GIB,
+                             "virtual_size": disk_size,
                              "sha256": result["sha256"]},
             })
             write_json(work / "validation.json", result)
@@ -388,8 +417,8 @@ def run_build(root, plan):
             work.rename(destination)
         except (Exception, KeyboardInterrupt) as error:
             if work.exists():
-                for file in ("image.raw", "image.qcow2"):
-                    (work / file).unlink(missing_ok=True)
+                for suffix in DISK_SUFFIXES:
+                    (work / f"image{suffix}").unlink(missing_ok=True)
                 if (work / "disk").exists():
                     shutil.rmtree(work / "disk")
                 stage = "cancelled" if isinstance(error, KeyboardInterrupt) else "failed"

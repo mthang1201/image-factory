@@ -10,7 +10,7 @@ import typer
 import yaml
 
 from .config import (
-    Component, Digest, MANDATORY, Package, Recipe, RPM_DISTROS, Slug, WINDOWS,
+    Component, Digest, DISK_SUFFIXES, MANDATORY, Package, Recipe, RPM_DISTROS, Slug, WINDOWS,
     catalog, check_url, download_releases, input_path, presets, resolve,
 )
 from .discovery import discover, local_images, previous_images
@@ -362,7 +362,7 @@ class Setup:
 
     def valid_local(self, value):
         try:
-            input_path(self.project, value, ("inputs/images",), (".img", ".qcow2", ".raw", ".iso"))
+            input_path(self.project, value, ("inputs/images",), (*DISK_SUFFIXES, ".iso"))
         except (ValueError, OSError):
             return "Choose an existing disk or ISO under inputs/images/ without symlinks."
         return True
@@ -434,6 +434,9 @@ class Setup:
             ("format", lambda: select("Disk format", [
                 CHOICE("QCOW2", "qcow2", description="Sparse QEMU disk."),
                 CHOICE("RAW", "raw", description="Flat disk for tools that require RAW."),
+                CHOICE("IMG (.img)", "img", description="RAW disk with an .img filename."),
+                CHOICE("VDI (.vdi)", "vdi", description="VirtualBox virtual hard disk."),
+                CHOICE("VMDK (.vmdk)", "vmdk", description="Single-file VMware Workstation or Fusion disk."),
             ], data["format"])),
         ]
 

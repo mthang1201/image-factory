@@ -11,6 +11,8 @@ import tempfile
 import time
 import uuid
 
+from .config import DISK_FORMATS
+
 
 def sha256(path):
     with path.open("rb") as stream:
@@ -23,11 +25,16 @@ def disk_info(path):
 
 def check_disk(info, expected_format=None, expected_size=None):
     details = info.get("format-specific", {}).get("data", {})
-    if (info["format"] not in {"qcow2", "raw"} or info.get("backing-filename")
+    if (info["format"] not in DISK_FORMATS or info.get("backing-filename")
             or info.get("full-backing-filename") or info.get("encrypted")
             or details.get("data-file") or details.get("encrypt") or details.get("corrupt")
             or details.get("dirty-flag") or info.get("dirty-flag")):
-        raise ValueError("Expected a standalone, unencrypted RAW or QCOW2 disk")
+        raise ValueError("Expected a standalone, unencrypted QCOW2, RAW, VDI or VMDK disk")
+    if info["format"] == "vmdk":
+        extents = details.get("extents", [])
+        if (details.get("create-type") != "monolithicSparse" or len(extents) != 1
+                or not info.get("filename") or extents[0].get("filename") != info["filename"]):
+            raise ValueError("Expected a standalone, single-file monolithicSparse VMDK disk")
     if expected_format is not None and info["format"] != expected_format:
         raise ValueError(f"Expected disk format {expected_format}")
     if expected_size is not None and info["virtual-size"] != expected_size:
@@ -116,7 +123,7 @@ def stop_vm(vm):
 def validate(image, disk_format, size, *, boot_test=True, packages=(), expected_digest=None,
              scratch=None, firmware=None, boot_guest=None, identity_fields=("machine_id", "host_key")):
     check_disk(disk_info(image), disk_format, size)
-    if disk_format == "qcow2":
+    if disk_format in {"qcow2", "vdi", "vmdk"}:
         subprocess.run(["qemu-img", "check", "-q", "-f", disk_format, image], check=True)
     original = sha256(image)
     if expected_digest and original != expected_digest:
