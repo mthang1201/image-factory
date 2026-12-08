@@ -432,8 +432,8 @@ class Setup:
             ("name", lambda: field("Image name", data["name"], validate=slug, inline_hint=True)),
             ("version", lambda: field("Image version", data["version"], validate=slug, inline_hint=True)),
             ("format", lambda: select("Disk format", [
-                CHOICE("QCOW2", "qcow2", description="Sparse QEMU disk."),
-                CHOICE("RAW", "raw", description="Flat disk for tools that require RAW."),
+                CHOICE("QCOW2 (.qcow2)", "qcow2", description="Sparse QEMU disk."),
+                CHOICE("RAW (.raw)", "raw", description="Flat disk for tools that require RAW."),
                 CHOICE("IMG (.img)", "img", description="RAW disk with an .img filename."),
                 CHOICE("VDI (.vdi)", "vdi", description="VirtualBox virtual hard disk."),
                 CHOICE("VMDK (.vmdk)", "vmdk", description="Single-file VMware Workstation or Fusion disk."),
