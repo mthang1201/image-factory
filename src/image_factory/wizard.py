@@ -208,17 +208,30 @@ class Setup:
             except (ValueError, OSError, yaml.YAMLError) as error:
                 self.show_notice(str(error), error=True)
 
-    def browse_downloads(self):
-        groups = {}
-        for path, release in download_releases(self.project):
-            if release.iso or release.cloud:
-                groups.setdefault(path.parent.name, {})[path.stem] = release
-
-        if not groups:
-            self.show_notice("No download links in the catalog.")
-            return
+    def browse_downloads(self, *, build_only=False):
         build_sources = {(entry.kind, entry.architecture, entry.url, entry.sha256): identifier
                          for identifier, entry in self.images.items()}
+        groups = {}
+        for path, release in download_releases(self.project):
+            choices = []
+            for kind, title, media in (("iso", "ISO", release.iso), ("disk", "Cloud disk", release.cloud)):
+                for architecture, image in media.items():
+                    identifier = build_sources.get((kind, architecture, str(image.url), image.sha256))
+                    windows = identifier is not None and self.images[identifier].adapter == WINDOWS
+                    if build_only and (identifier is None or windows):
+                        continue
+                    extension = PurePosixPath(image.url.path or "").suffix if kind == "disk" else ""
+                    label = f"{title} {extension}".strip() + f" · {architecture}"
+                    availability = "Download only"
+                    if identifier:
+                        availability = "Windows recipe" if windows else "Build source"
+                    choices.append(CHOICE(f"{label} · {availability}", (label, image, identifier)))
+            if choices:
+                groups.setdefault(path.parent.name, {})[path.stem] = (release.status, choices)
+
+        if not groups:
+            self.show_notice("No build images in the catalog." if build_only else "No download links in the catalog.")
+            return
 
         def steps(draft):
             prompts = [("distribution", lambda: select("Choose a distribution", sorted(groups), draft.get("distribution")))]
@@ -230,23 +243,14 @@ class Setup:
             versions = sorted(releases, key=lambda version: tuple(
                 int(part) if part.isdecimal() else -1 for part in version.split(".")
             ), reverse=True)
-            versions = [CHOICE(f"{version} ({releases[version].status})" if releases[version].status else version, version)
+            versions = [CHOICE(f"{version} ({releases[version][0]})" if releases[version][0] else version, version)
                         for version in versions]
             prompts.append(("version", lambda: select("Choose a version", versions, draft.get("version"))))
             release = releases.get(draft.get("version"))
             if release is None:
                 return prompts
 
-            choices = []
-            for kind, title, media in (("iso", "ISO", release.iso), ("disk", "Cloud disk", release.cloud)):
-                for architecture, image in media.items():
-                    extension = PurePosixPath(image.url.path or "").suffix if kind == "disk" else ""
-                    label = f"{title} {extension}".strip() + f" · {architecture}"
-                    identifier = build_sources.get((kind, architecture, str(image.url), image.sha256))
-                    availability = "Download only"
-                    if identifier:
-                        availability = "Windows recipe" if self.images[identifier].adapter == WINDOWS else "Build source"
-                    choices.append(CHOICE(f"{label} · {availability}", (label, image, identifier)))
+            _, choices = release
             prompts.append(("image", lambda: select("Choose an image", choices)))
             return prompts
 
@@ -267,6 +271,8 @@ class Setup:
 
     def edit_source(self):
         choices = [
+            CHOICE("Choose a build image", ("build-image", None),
+                   description="Show catalog images available to the build wizard."),
             CHOICE("Browse image downloads", ("downloads", None),
                    description="Look up image URLs and checksums by distribution and architecture."),
             CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),
@@ -283,8 +289,8 @@ class Setup:
             if selected is BACK:
                 return
             mode, key = selected
-            if mode == "downloads":
-                key = self.browse_downloads()
+            if mode in {"build-image", "downloads"}:
+                key = self.browse_downloads(build_only=mode == "build-image")
                 if key is None:
                     return
                 mode = "catalog"
@@ -463,11 +469,8 @@ class Setup:
     def review(self):
         source = self.selected_source()
         if source is None:
-            self.show_notice("Choose a build source, local file, or download URL before reviewing.")
-            self.edit_source()
-            source = self.selected_source()
-            if source is None:
-                return None
+            self.show_notice("No starting image is set. Use Starting image → Choose a build image.")
+            return None
         while True:
             plan = self.review_plan(source)
             action = self.review_action(plan)
