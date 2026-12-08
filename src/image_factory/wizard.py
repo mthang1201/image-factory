@@ -9,7 +9,7 @@ import yaml
 
 from .config import (
     Component, Digest, MANDATORY, Package, Recipe, RPM_DISTROS, Slug, WINDOWS,
-    catalog, check_url, input_path, presets, resolve,
+    catalog, check_url, download_releases, input_path, presets, resolve,
 )
 from .discovery import discover, local_images, previous_images
 from .saved_software import SavedSoftware, load_preset, preset_names, save_preset
@@ -205,8 +205,42 @@ class Setup:
             except (ValueError, OSError, yaml.YAMLError) as error:
                 self.show_notice(str(error), error=True)
 
+    def browse_downloads(self):
+        groups = {}
+        for path, release in download_releases(self.project):
+            distribution = path.parent.name
+            release_name = f"{distribution} {path.stem}"
+            if release.status:
+                release_name += f" ({release.status})"
+            for kind, media in (("ISO", release.iso), ("Cloud disk", release.cloud)):
+                for architecture, image in media.items():
+                    label = f"{release_name} · {kind} · {architecture}"
+                    choice = CHOICE(label, (label, image))
+                    groups.setdefault(distribution, []).append(choice)
+
+        if not groups:
+            self.show_notice("No download links in the catalog.")
+            return
+
+        distribution = None
+        while True:
+            distribution = self.prompt(select("Choose a distribution", sorted(groups), distribution))
+            if distribution is BACK:
+                return
+            selected = self.prompt(select("Choose an image for manual download", groups[distribution]))
+            if selected is BACK:
+                continue
+            label, image = selected
+            details = image.model_dump(exclude_none=True)
+            lines = [label, "Manual download", str(image.url)]
+            for key, title in (("sha256", "SHA-256"), ("sha512", "SHA-512"), ("source_page", "Source page")):
+                if key in details:
+                    lines.append(f"{title}  {details[key]}")
+            self.show_notice("\n".join(lines))
+            return
+
     def edit_source(self):
-        choices = [questionary.Separator("── Image catalog · download size ──")]
+        choices = [questionary.Separator("── Build sources · download size ──")]
         for key, entry in sorted(self.images.items(), key=lambda item: item[1].adapter != ADAPTER):
             title = entry.title or key
             if entry.download_bytes is not None:
@@ -214,6 +248,8 @@ class Setup:
             choices.append(CHOICE(title, ("catalog", key), description=entry.description))
         choices.extend([
             questionary.Separator("── Other sources and guides ──"),
+            CHOICE("Browse image downloads", ("downloads", None),
+                   description="Look up image URLs and checksums by distribution and architecture."),
             CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),
             CHOICE("Download URL", ("url", None), description="Use an Ubuntu HTTPS URL and SHA-256 checksum."),
             CHOICE("Previous build", ("previous", None),
@@ -231,6 +267,9 @@ class Setup:
             if mode == "catalog":
                 next_source = {"mode": mode, "catalog_id": key}
                 break
+            if mode == "downloads":
+                self.browse_downloads()
+                return
             if mode == "guide":
                 guide = self.guides[key]
                 self.show_notice(f"{guide.title}\n{guide.description}\n{guide.url}")
