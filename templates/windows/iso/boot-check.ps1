@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $nonce = '@NONCE@'
 try {
     $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    if ($os.CurrentBuildNumber -ne '20348' -or $os.EditionID -ne '@EDITION@') {
+    if ($os.CurrentBuildNumber -ne '@BUILD@' -or $os.EditionID -ne '@EDITION@') {
         throw 'Unexpected Windows edition or version'
     }
     if ($env:COMPUTERNAME -ne ('factory-' + $nonce.Substring(0, 7))) {

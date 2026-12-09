@@ -8,3 +8,24 @@ iso:
     url: https://repo.almalinux.org/almalinux/8.10/isos/aarch64/AlmaLinux-8.10-aarch64-minimal.iso
     sha256: e2fcef261a236fb19e69fceffce7a31b1afafbe8afe9f24553677684571cea81
     installer: minimal-iso
+build_images:
+  almalinux-8-amd64-iso:
+    title: AlmaLinux 8 Installer ISO
+    adapter: almalinux-8
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://repo.almalinux.org/almalinux/8.10/isos/x86_64/AlmaLinux-8.10-x86_64-minimal.iso
+    sha256: e524329700abe47ce1f509bed7e2d3c68b336a54c712daa1b492b2429a64d419
+    preview: true
+  almalinux-8-arm64-iso:
+    title: AlmaLinux 8 Installer ISO
+    adapter: almalinux-8
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://repo.almalinux.org/almalinux/8.10/isos/aarch64/AlmaLinux-8.10-aarch64-minimal.iso
+    sha256: e2fcef261a236fb19e69fceffce7a31b1afafbe8afe9f24553677684571cea81
+    preview: true

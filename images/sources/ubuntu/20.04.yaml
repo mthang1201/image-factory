@@ -11,3 +11,34 @@ iso:
     url: https://ports.ubuntu.com/ubuntu-ports/dists/focal-updates/main/installer-arm64/current/legacy-images/netboot/mini.iso
     sha256: 06f03c063096ef1a0399306a11cb9c108242b668838384f7318af68fc739815e
     installer: legacy-netboot
+build_images:
+  ubuntu-20.04-amd64-disk:
+    title: Ubuntu 20.04 Cloud Image
+    adapter: ubuntu-20.04
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud-images.ubuntu.com/minimal/releases/focal/release-20250625/ubuntu-20.04-minimal-cloudimg-amd64.img
+    sha256: a5b9d8db9084e2faeb21e4dde9f5c4fc07af311bc1eb825d9a130c79e7d23f87
+    preview: true
+  ubuntu-20.04-amd64-iso:
+    title: Ubuntu 20.04 Installer ISO
+    adapter: ubuntu-20.04
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://archive.ubuntu.com/ubuntu/dists/focal-updates/main/installer-amd64/current/legacy-images/netboot/mini.iso
+    sha256: 0c3308faae1e14adb395c0f8f69fad6c31453851dbe5c421d558d9ecf20067c9
+    preview: true
+  ubuntu-20.04-arm64-iso:
+    title: Ubuntu 20.04 Installer ISO
+    adapter: ubuntu-20.04
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://ports.ubuntu.com/ubuntu-ports/dists/focal-updates/main/installer-arm64/current/legacy-images/netboot/mini.iso
+    sha256: 06f03c063096ef1a0399306a11cb9c108242b668838384f7318af68fc739815e
+    preview: true

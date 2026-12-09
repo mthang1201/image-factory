@@ -16,7 +16,15 @@ Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 Package = Annotated[str, StringConstraints(
     pattern=r"^[a-z0-9][a-z0-9+.-]*(?::amd64)?(?:=[a-zA-Z0-9][a-zA-Z0-9.+:~\-]*)?$"
 )]
-Adapter = Literal["ubuntu-24.04", "centos-stream-9", "rocky-linux-9", "windows-server-2022"]
+Adapter = Literal[
+    "ubuntu-16.04", "ubuntu-18.04", "ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04",
+    "ubuntu-25.10", "ubuntu-26.04", "ubuntu-26.10",
+    "debian-12", "debian-13", "debian-14",
+    "centos-stream-9", "centos-stream-10",
+    "almalinux-8", "almalinux-9", "almalinux-10",
+    "rocky-linux-8", "rocky-linux-9", "rocky-linux-10",
+    "windows-server-2016", "windows-server-2019", "windows-server-2022", "windows-server-2025",
+]
 DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
 DiskOutput = Literal[DiskFormat, "img"]
 DISK_FORMATS = get_args(DiskFormat)
@@ -26,9 +34,19 @@ ARTIFACT_DIR = "images/artifacts"
 OUTPUT_DIRS = (ARTIFACT_DIR, "outputs")
 SourceKind = Literal["disk", "iso"]
 SourceFormat = Literal[DiskFormat, "iso"]
+Architecture = Literal["amd64", "arm64"]
+Firmware = Literal["bios", "uefi"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
 WINDOWS = "windows-server-2022"
-RPM_DISTROS = {"centos-stream-9": "centos", "rocky-linux-9": "rocky"}
+WINDOWS_RELEASES = {
+    "windows-server-2016": ("14393", "2k16"),
+    "windows-server-2019": ("17763", "2k19"),
+    WINDOWS: ("20348", "2k22"),
+    "windows-server-2025": ("26100", "2k25"),
+}
+RPM_DISTROS = {adapter: adapter.split("-")[0] for adapter in get_args(Adapter)
+               if adapter.startswith(("centos-", "rocky-", "almalinux-"))}
+LEGACY_UBUNTU = {"ubuntu-16.04", "ubuntu-18.04", "ubuntu-20.04"}
 WINDOWS_COMPONENTS = ["virtio", "cloudbase-init", "qemu-guest-agent"]
 
 
@@ -83,7 +101,7 @@ class ApprovedFile(StrictModel):
 
 class WindowsOptions(StrictModel):
     image_index: StrictInt = Field(ge=1, le=64)
-    edition: Literal["ServerStandard", "ServerStandardEval"]
+    edition: Literal["ServerStandard", "ServerStandardEval", "ServerDatacenter", "ServerDatacenterEval"]
     virtio_iso: ApprovedFile
     cloudbase_init_msi: ApprovedFile
 
@@ -119,6 +137,7 @@ class Recipe(StrictModel):
     version: Slug
     source: Annotated[CatalogSource | LocalSource | URLSource, Field(discriminator="type")]
     adapter: Adapter
+    architecture: Architecture | None = None
     profile: Slug | None = None
     customization: Customization = Field(default_factory=Customization)
     build: Resources = Field(default_factory=Resources)
@@ -138,8 +157,8 @@ class Recipe(StrictModel):
 class Resolution(StrictModel):
     source_format: SourceFormat
     source_sha256: Digest
-    architecture: Literal["amd64"] = "amd64"
-    firmware: Literal["bios"] = "bios"
+    architecture: Architecture = "amd64"
+    firmware: Firmware = "bios"
     adapter_version: Literal[1] = 1
     components: dict[Slug, StrictInt]
     profile_version: StrictInt | None = None
@@ -152,11 +171,19 @@ class CatalogEntry(StrictModel):
     adapter: Adapter
     kind: SourceKind
     format: SourceFormat
-    architecture: Literal["amd64"]
-    firmware: Literal["bios"]
+    architecture: Architecture
+    firmware: Firmware
     url: str
-    sha256: Digest
+    sha256: Digest | None = None
     download_bytes: StrictInt | None = Field(default=None, gt=0)
+    preview: StrictBool = False
+    install_repository: str | None = None
+
+    @model_validator(mode="after")
+    def require_build_digest(self):
+        if self.sha256 is None and not (self.preview and self.adapter in WINDOWS_RELEASES and self.kind == "iso"):
+            raise ValueError("Build sources require a SHA-256 checksum")
+        return self
 
 
 class ImageGuide(StrictModel):
@@ -305,19 +332,38 @@ def input_path(root, reference, allowed, suffixes):
     return path
 
 
+def linux_installer(adapter):
+    if adapter in RPM_DISTROS:
+        return "kickstart"
+    if adapter.startswith("debian-") or adapter in LEGACY_UBUNTU:
+        return "preseed"
+    return "autoinstall"
+
+
 def resolve(root, recipe):
     reviewed = catalog(root)
     source = recipe.source
-    metadata = {"kind": "disk", "architecture": "amd64", "firmware": "bios",
+    architecture = recipe.architecture or "amd64"
+    metadata = {"kind": "disk", "architecture": architecture,
+                "firmware": "uefi" if architecture == "arm64" else "bios",
                 "adapter": recipe.adapter, "adapter_version": 1}
     if isinstance(source, CatalogSource):
         entry = lookup(reviewed.images, source.id, "image")
-        if source.sha256 and source.sha256 != entry.sha256:
+        if source.sha256 and entry.sha256 and source.sha256 != entry.sha256:
             raise ValueError("Catalog source checksum changed. Review the catalog entry before rebuilding.")
+        if entry.sha256 is None and source.sha256 is None:
+            raise ValueError("Set source.sha256 to the approved SHA-256 for this Windows Evaluation ISO")
         if entry.adapter != recipe.adapter:
             raise ValueError("Catalog image is incompatible with the recipe adapter")
+        if recipe.architecture and recipe.architecture != entry.architecture:
+            raise ValueError("Catalog image does not match the requested architecture")
         check_url(entry.url, reviewed.allowed_https_hosts)
-        metadata.update(entry.model_dump(exclude={"title", "description"}, exclude_none=True), id=source.id)
+        if entry.install_repository:
+            check_url(entry.install_repository, reviewed.allowed_https_hosts)
+        if entry.firmware != ("uefi" if entry.architecture == "arm64" else "bios"):
+            raise ValueError("Catalog firmware is incompatible with the image architecture")
+        metadata.update(entry.model_dump(exclude={"title", "description"}, exclude_none=True),
+                        id=source.id, sha256=entry.sha256 or source.sha256)
     elif isinstance(source, URLSource):
         check_url(source.url, reviewed.allowed_https_hosts)
         metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
@@ -333,15 +379,23 @@ def resolve(root, recipe):
                 raise ValueError("Previous output is incompatible with the recipe adapter")
             if image != path:
                 raise ValueError("Select the published image file from a completed output")
+            architecture = manifest["source"].get("architecture", "amd64")
+            if recipe.architecture and recipe.architecture != architecture:
+                raise ValueError("Previous output does not match the requested architecture")
+            metadata.update(architecture=architecture, firmware=manifest["source"].get("firmware", "bios"))
         metadata.update(kind=source.kind, path=path.relative_to(root).as_posix(), sha256=source.sha256)
 
-    windows = recipe.adapter == WINDOWS
+    windows = recipe.adapter in WINDOWS_RELEASES
     rpm = recipe.adapter in RPM_DISTROS
     if windows:
+        if metadata["architecture"] != "amd64":
+            raise ValueError("Windows Server requires amd64")
         if metadata["kind"] != "iso" or isinstance(source, URLSource) or recipe.windows is None:
             raise ValueError("Windows Server requires a catalog or local installation ISO and approved media settings")
-        if isinstance(source, CatalogSource) and recipe.windows.edition != "ServerStandardEval":
+        if recipe.adapter == WINDOWS and isinstance(source, CatalogSource) and recipe.windows.edition != "ServerStandardEval":
             raise ValueError("Use ServerStandardEval with the Windows Server Evaluation ISO")
+        if isinstance(source, CatalogSource) and not recipe.windows.edition.endswith("Eval"):
+            raise ValueError("Use the Evaluation edition with a Windows Evaluation ISO")
         if isinstance(source, CatalogSource) and "download_bytes" not in metadata:
             raise ValueError("The Windows catalog ISO must include its download size")
         if recipe.build.memory_mb < 4096 or recipe.build.disk_size_gib < 32:
@@ -355,13 +409,10 @@ def resolve(root, recipe):
             media.path = input_path(root, media.path, ("inputs/windows",), (suffix,)).relative_to(root).as_posix()
     elif recipe.windows is not None:
         raise ValueError("Windows media settings require the Windows Server adapter")
-    if rpm and metadata["kind"] != "disk":
-        raise ValueError("CentOS Stream and Rocky Linux require a cloud disk image")
-
     if metadata["kind"] == "iso":
         metadata["format"] = "iso"
         if not windows and (recipe.build.memory_mb < 3072 or recipe.build.disk_size_gib < 12):
-            raise ValueError("Ubuntu ISO installation requires at least 3072 MiB of RAM and 12 GiB of disk")
+            raise ValueError("Linux ISO installation requires at least 3072 MiB of RAM and 12 GiB of disk")
         if metadata.get("sha256") is None:
             raise ValueError("Specify the approved SHA-256 checksum for installation media")
 
@@ -414,6 +465,8 @@ def resolve(root, recipe):
         or recipe.resolved.profile_version != (profile.version if profile else None)
         or recipe.resolved.source_sha256 != metadata["sha256"]
         or metadata.get("format", recipe.resolved.source_format) != recipe.resolved.source_format
+        or recipe.resolved.architecture != metadata["architecture"]
+        or recipe.resolved.firmware != metadata["firmware"]
     ):
         raise ValueError("Saved recipe inputs differ from its resolved build. Review the updated definitions.")
     return Plan(recipe, metadata, list(merged.values()), selected,

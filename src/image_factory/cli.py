@@ -75,9 +75,9 @@ def emit(value):
 
 @app.command()
 @command
-def doctor():
+def doctor(architecture: Annotated[str, typer.Option(help="amd64 or arm64")] = "amd64"):
     """Check KVM, prerequisites, and resources for a default build."""
-    host = check_host()
+    host = check_host(architecture)
     resources(root(), 2, 1536, 8)
     emit(host)
 
@@ -134,7 +134,7 @@ def read_recipe(file):
 
 def show_plan(project, plan):
     emit({**plan.document(), "output_directory": str(project / ARTIFACT_DIR),
-          "output_filename": artifact_name(plan.recipe),
+          "output_filename": artifact_name(plan.recipe, architecture=plan.source["architecture"]),
           "boot_validation": "required" if plan.recipe.validation.boot_test else "disabled"})
 
 
@@ -199,7 +199,8 @@ def validate(output: Path):
     project = root(output)
     manifest, image = released_image(output_path(project, output))
     artifact = manifest["artifact"]
-    host = check_host()
+    architecture = manifest["source"].get("architecture", "amd64")
+    host = check_host(architecture)
     with cancellation(), lock(project):
         windows = manifest.get("windows")
         runtime = windows or {"cpus": 2, "memory_mb": 1536}
@@ -210,5 +211,5 @@ def validate(output: Path):
             project, image, artifact["format"], artifact["virtual_size"],
             installed=manifest["installed_packages"], expected_digest=artifact["sha256"],
             scratch=project / "work", firmware=host["tools"]["firmware"]["path"], windows=windows,
-            adapter=manifest["source"]["adapter"],
+            adapter=manifest["source"]["adapter"], architecture=architecture,
         ))

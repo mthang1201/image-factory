@@ -10,7 +10,7 @@ packer {
 
 variable "source_image" {
   type        = string
-  description = "Absolute path to the verified Ubuntu Server amd64 installation ISO."
+  description = "Absolute path to the verified amd64 cloud disk."
 }
 
 variable "work_dir" {
@@ -19,7 +19,8 @@ variable "work_dir" {
 }
 
 variable "source_sha256" {
-  type = string
+  type    = string
+  default = "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
 }
 
 variable "inputs_dir" {
@@ -30,6 +31,26 @@ variable "inputs_dir" {
 variable "firmware" {
   type    = string
   default = ""
+}
+
+variable "package_manager" {
+  type    = string
+  default = "apt"
+}
+
+variable "architecture" {
+  type    = string
+  default = "amd64"
+}
+
+variable "guest_distro" {
+  type    = string
+  default = "ubuntu"
+}
+
+variable "guest_release" {
+  type    = string
+  default = "24.04"
 }
 
 variable "output_format" {
@@ -52,10 +73,10 @@ variable "memory_mb" {
   default = 1536
 }
 
-source "qemu" "noble" {
+source "qemu" "linux" {
   iso_url          = var.source_image
   iso_checksum     = "sha256:${var.source_sha256}"
-  disk_image       = false
+  disk_image       = true
   use_backing_file = false
   format           = var.output_format
   disk_size        = "${var.disk_size_gib}G"
@@ -63,8 +84,10 @@ source "qemu" "noble" {
   vm_name          = "image.${var.output_format}"
 
   accelerator      = "kvm"
-  machine_type     = "pc"
-  firmware         = var.firmware
+  qemu_binary      = var.architecture == "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64"
+  machine_type     = var.architecture == "arm64" ? "virt" : "pc"
+  cdrom_interface  = var.architecture == "arm64" ? "virtio-scsi" : ""
+  firmware         = var.architecture == "arm64" ? "" : var.firmware
   cpu_model        = "host"
   cpus             = var.cpus
   memory           = var.memory_mb
@@ -72,52 +95,45 @@ source "qemu" "noble" {
   net_device       = "virtio-net"
   headless         = true
   vnc_bind_address = "127.0.0.1"
-  boot_wait        = "8s"
-  boot_command = [
-    "c<wait>",
-    "linux /casper/vmlinuz autoinstall console=ttyS0,115200n8 ---<enter><wait>",
-    "initrd /casper/initrd<enter><wait>",
-    "boot<enter>"
-  ]
-  qemuargs = [
-    ["-serial", "file:${var.work_dir}/installer.log"],
+  qemuargs = concat([
     ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"]
-  ]
+  ], var.architecture == "arm64" ? [["-bios", var.firmware]] : [])
 
   cd_label = "CIDATA"
   cd_content = {
     "meta-data" = "instance-id: iid-build-${basename(var.work_dir)}\nlocal-hostname: factory-build\n"
-    "user-data" = templatefile("${abspath(path.root)}/autoinstall.pkrtpl", {
+    "user-data" = templatefile("${abspath(path.root)}/user-data.pkrtpl", {
       public_key = trimspace(file("${var.work_dir}/build_key.pub"))
     })
   }
 
   ssh_username         = "factory-build"
   ssh_private_key_file = "${var.work_dir}/build_key"
-  ssh_timeout          = "35m"
+  ssh_timeout          = "8m"
   shutdown_command     = "sudo systemd-run --quiet --on-active=3s /bin/sh /run/image-factory-finalize"
   shutdown_timeout     = "3m"
 }
 
 build {
-  sources = ["source.qemu.noble"]
+  sources = ["source.qemu.linux"]
 
   provisioner "shell" {
     inline = ["mkdir -m 700 /tmp/image-factory-inputs"]
   }
 
   provisioner "file" {
-    source      = var.inputs_dir == "" ? "${path.root}/../../disk/defaults/" : "${var.inputs_dir}/"
+    source      = var.inputs_dir == "" ? "${path.root}/defaults/" : "${var.inputs_dir}/"
     destination = "/tmp/image-factory-inputs/"
   }
 
   provisioner "file" {
-    source      = "${path.root}/../../disk/finalize.sh"
+    source      = "${path.root}/finalize.sh"
     destination = "/tmp/image-factory-finalize"
   }
 
   provisioner "shell" {
-    script = "${path.root}/../../disk/provision.sh"
+    environment_vars = ["IMAGE_FACTORY_DISTRO=${var.guest_distro}", "IMAGE_FACTORY_RELEASE=${var.guest_release}", "IMAGE_FACTORY_ARCHITECTURE=${var.architecture}"]
+    script           = var.package_manager == "dnf" ? "${path.root}/provision-rpm.sh" : "${path.root}/provision.sh"
   }
 
   post-processor "manifest" {

@@ -12,7 +12,7 @@ import yaml
 
 from .artifacts import artifact_name
 from .config import (
-    ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, MANDATORY, RPM_DISTROS, WINDOWS,
+    ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, MANDATORY, RPM_DISTROS, WINDOWS_RELEASES,
     Component, Digest, Package, Recipe, Slug,
     catalog, check_url, download_releases, input_path, presets, resolve,
 )
@@ -221,7 +221,7 @@ class Setup:
             for kind, title, media in (("iso", "ISO", release.iso), ("disk", "Cloud disk", release.cloud)):
                 for architecture, image in media.items():
                     identifier = build_sources.get((kind, architecture, str(image.url), image.sha256))
-                    windows = identifier is not None and self.images[identifier].adapter == WINDOWS
+                    windows = identifier is not None and self.images[identifier].adapter in WINDOWS_RELEASES
                     if build_only and (identifier is None or windows):
                         continue
                     extension = PurePosixPath(image.url.path or "").suffix if kind == "disk" else ""
@@ -229,6 +229,8 @@ class Setup:
                     availability = "Download only"
                     if identifier:
                         availability = "Windows recipe" if windows else "Build source"
+                        if self.images[identifier].preview:
+                            availability += " (preview)"
                     choice_label = label if original else f"{label} · {availability}"
                     choices.append(CHOICE(choice_label, (label, architecture, image, identifier)))
             if choices:
@@ -269,7 +271,10 @@ class Setup:
                                label, image, total_bytes)
             return
         if identifier:
-            self.show_notice(f"Selected {selected['distribution']} {selected['version']} · {label} as starting image.")
+            notice = f"Selected {selected['distribution']} {selected['version']} · {label} as starting image."
+            if self.images[identifier].preview:
+                notice += "\nPreview source. Review its package selections before starting the build."
+            self.show_notice(notice)
             return identifier
         details = image.model_dump(exclude_none=True)
         lines = [f"{selected['distribution']} {selected['version']} · {label}",
@@ -341,11 +346,15 @@ class Setup:
                 break
             current = selected
 
-        if mode == "catalog" and self.images[key].adapter == WINDOWS:
-            self.show_notice("Windows Server 2022 Standard Evaluation\n"
-                             "Copy examples/windows-server-2022-eval.yaml and enter the paths and SHA-256 values "
-                             "for your VirtIO and Cloudbase-Init media.\n"
-                             "Start the build with image-factory build -f windows.yaml.")
+        if mode == "catalog" and self.images[key].adapter in WINDOWS_RELEASES:
+            entry = self.images[key]
+            lines = [entry.title or key, f"Recipe adapter {entry.adapter} · source ID {key}",
+                     "Use examples/windows-server-2022-eval.yaml and set your edition, image index, "
+                     "VirtIO and Cloudbase-Init paths and checksums."]
+            if not entry.sha256:
+                lines.append("Set source.sha256 to the approved ISO checksum.")
+            lines.append("Start the build with image-factory build -f windows.yaml.")
+            self.show_notice("\n".join(lines))
             return
         previous_adapter = self.adapter
         previously_iso = self.uses_iso()
@@ -545,7 +554,7 @@ class Setup:
             "Local packages": ", ".join(item.path for item in plan.local_packages) or "None",
             "Build VM": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM",
             "Image disk": f"{vm.disk_size_gib} GiB virtual capacity",
-            "Output": f"{ARTIFACT_DIR}/{artifact_name(recipe)}",
+            "Output": f"{ARTIFACT_DIR}/{artifact_name(recipe, architecture=plan.source['architecture'])}",
             "Boot validation": "Required",
         }
         summary = "\n".join(f"  {label:<16}  {value}" for label, value in rows.items())

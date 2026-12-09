@@ -14,3 +14,44 @@ iso:
     url: https://cdimage.ubuntu.com/releases/26.10/release/ubuntu-26.10-live-server-arm64.iso
     sha256: 45fec674fbce001b46447747a6d36964de3d2da2a5fbe2ece111b72dd769b4de
     installer: server-minimized
+build_images:
+  ubuntu-26.10-amd64-iso:
+    title: Ubuntu 26.10 Installer ISO
+    adapter: ubuntu-26.10
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://releases.ubuntu.com/26.10/ubuntu-26.10-live-server-amd64.iso
+    sha256: c8e9d797f718404bdb1e282f8466fe6f5f2e9f03c814bdf11b31326d45200929
+    preview: true
+  ubuntu-26.10-amd64-disk:
+    title: Ubuntu 26.10 Cloud Image
+    adapter: ubuntu-26.10
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud-images.ubuntu.com/minimal/releases/stonking/release-20261206/ubuntu-26.10-minimal-cloudimg-amd64.img
+    sha256: 3daab9e2ec6838ace87feaf18aeea902b0fe54961ce7f3c556a543a723fa2758
+    preview: true
+  ubuntu-26.10-arm64-disk:
+    title: Ubuntu 26.10 Cloud Image
+    adapter: ubuntu-26.10
+    kind: disk
+    format: qcow2
+    architecture: arm64
+    firmware: uefi
+    url: https://cloud-images.ubuntu.com/minimal/releases/stonking/release-20261206/ubuntu-26.10-minimal-cloudimg-arm64.img
+    sha256: d9e2606c26cbcc593e4a991bc64254142488efa110e318b64a63bc62b1ab3fea
+    preview: true
+  ubuntu-26.10-arm64-iso:
+    title: Ubuntu 26.10 Installer ISO
+    adapter: ubuntu-26.10
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://cdimage.ubuntu.com/releases/26.10/release/ubuntu-26.10-live-server-arm64.iso
+    sha256: 45fec674fbce001b46447747a6d36964de3d2da2a5fbe2ece111b72dd769b4de
+    preview: true

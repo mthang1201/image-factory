@@ -43,14 +43,15 @@ def check_disk(info, expected_format=None, expected_size=None):
     return info
 
 
-def boot(image, directory, disk_format, packages, firmware, *, rpm_distro=None):
+def boot(image, directory, disk_format, packages, firmware, *,
+         rpm_distro=None, distro="ubuntu", release="", architecture="amd64"):
     instance = f"iid-test-{uuid.uuid4()}"
     key = directory / "key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
                     "-f", key], check=True)
     public = key.with_suffix(".pub").read_text().strip()
     (directory / "meta-data").write_text(f"instance-id: {instance}\nlocal-hostname: factory-test\n")
-    username = "factory-test" if rpm_distro else "ubuntu"
+    username = "ubuntu" if distro == "ubuntu" and not rpm_distro else "factory-test"
     (directory / "user-data").write_text(
         "#cloud-config\n"
         "users:\n"
@@ -74,11 +75,22 @@ def boot(image, directory, disk_format, packages, firmware, *, rpm_distro=None):
            "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=accept-new",
            "-o", f"UserKnownHostsFile={directory}/known_hosts", f"{username}@127.0.0.1"]
     bios = ["-bios", firmware] if firmware else []
+    if architecture == "arm64":
+        binary, machine = "qemu-system-aarch64", "virt"
+        drives = [
+            "-drive", "file=overlay.qcow2,format=qcow2,if=none,id=os",
+            "-device", "virtio-blk-pci,drive=os,bootindex=0",
+            "-device", "virtio-scsi-pci,id=scsi0",
+            "-drive", "file=seed.iso,format=raw,if=none,id=seed,media=cdrom,readonly=on",
+            "-device", "scsi-cd,bus=scsi0.0,drive=seed",
+        ]
+    else:
+        binary, machine = "qemu-system-x86_64", "pc"
+        drives = ["-boot", "c", "-drive", "file=overlay.qcow2,format=qcow2,if=virtio", "-cdrom", "seed.iso"]
     vm = subprocess.Popen([
-        "qemu-system-x86_64", *bios, "-machine", "pc,accel=kvm", "-cpu", "host",
+        binary, *bios, "-machine", f"{machine},accel=kvm", "-cpu", "host",
         "-m", "1536", "-smp", "2", "-display", "none", "-monitor", "none",
-        "-serial", "none", "-no-reboot", "-boot", "c",
-        "-drive", "file=overlay.qcow2,format=qcow2,if=virtio", "-cdrom", "seed.iso",
+        "-serial", "none", "-no-reboot", *drives,
         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
         "-device", "virtio-net-pci,netdev=net0", "-device", "virtio-serial-pci",
         "-chardev", "null,id=agent", "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0"
@@ -99,7 +111,7 @@ def boot(image, directory, disk_format, packages, firmware, *, rpm_distro=None):
         key_material = public.split()[1]
         # SSH passes its remote command through the guest shell.
         remote = shlex.join(["sudo", "sh", "-s", "--", instance, key_material,
-                             username, rpm_distro or "ubuntu", *packages])
+                             username, rpm_distro or distro, release, *packages])
         result = subprocess.run(ssh + [remote],
                                 input=script, text=True, stdout=subprocess.PIPE,
                                 check=True, timeout=180)

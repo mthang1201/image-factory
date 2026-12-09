@@ -8,3 +8,24 @@ iso:
     url: https://repo.almalinux.org/almalinux/9.9/isos/aarch64/AlmaLinux-9.9-aarch64-minimal.iso
     sha256: 8e7b3399932922312a6378d95bf473aefa9ec2102e46f5b7f36d18efbf9d217e
     installer: minimal-iso
+build_images:
+  almalinux-9-amd64-iso:
+    title: AlmaLinux 9 Installer ISO
+    adapter: almalinux-9
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://repo.almalinux.org/almalinux/9.9/isos/x86_64/AlmaLinux-9.9-x86_64-minimal.iso
+    sha256: 0a0929bd4bbad481fe30066278aa66534a1d7a219a39c0495f0d51f82511bfd5
+    preview: true
+  almalinux-9-arm64-iso:
+    title: AlmaLinux 9 Installer ISO
+    adapter: almalinux-9
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://repo.almalinux.org/almalinux/9.9/isos/aarch64/AlmaLinux-9.9-aarch64-minimal.iso
+    sha256: 8e7b3399932922312a6378d95bf473aefa9ec2102e46f5b7f36d18efbf9d217e
+    preview: true

@@ -1,6 +1,6 @@
 # Image Factory
 
-Image Factory builds standalone amd64 VM disks with Packer and QEMU/KVM. Use a YAML recipe to produce a QCOW2, RAW, IMG, VDI, or VMDK disk with packages, checksums, and provenance. The Linux setup menu supports Ubuntu 24.04, CentOS Stream 9, and Rocky Linux 9. Windows Server 2022 starts from an installation ISO.
+Image Factory builds standalone VM disks with Packer and QEMU/KVM. Use a YAML recipe to produce a QCOW2, RAW, IMG, VDI, or VMDK disk with packages, checksums, and provenance. Use the Linux setup menu to see available sources, including preview builds. Windows Server builds use a YAML recipe and installation ISO.
 
 ## Install
 
@@ -16,6 +16,8 @@ image-factory doctor
 ~~~
 
 The CLI finds the project by looking for `images/settings.yaml` in the current directory and its parents, then beside the recipe and its parents, then beside the virtual environment. Set `IMAGE_FACTORY_ROOT` to an absolute path to select a checkout explicitly. Builds in the same checkout share a lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
+
+For arm64 previews, use a Linux AArch64 worker with KVM, `qemu-system-aarch64`, and AArch64 UEFI firmware. Run `image-factory doctor --architecture arm64`. If needed, set `IMAGE_FACTORY_ARM_FIRMWARE` to the AArch64 UEFI binary. The build uses the architecture of the selected catalog source. For a local file or direct URL, set `architecture: arm64` in the recipe.
 
 ## Build an image
 
@@ -33,17 +35,19 @@ On a terminal, run `image-factory` or `image-factory build` to open the Linux se
 
 Start with the [Ubuntu recipe example](examples/ubuntu-developer.yaml) for a file-based build. Run `image-factory list components` to see component IDs and supported adapters. The `rpm_packages` list, where present, gives the package names used on CentOS Stream and Rocky Linux. APT accepts package names and version pins such as `git=1:2.43.0-1ubuntu7.5` when that version is available. Set `customization.update_os: true` to upgrade packages before installing the requested set.
 
-The build catalog stores direct HTTPS links, SHA-256 checksums, and download sizes. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
+The build catalog stores direct HTTPS links and records SHA-256 checksums and download sizes where available. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
 
 After confirming **Build image**, the terminal shows build stages, the amount of source data downloaded, Packer logs, and progress through the two fresh boot checks. Download percentages appear when the source's total size is recorded.
 
 Use **Starting image → Image catalog** to choose a base image supported by the build wizard. **Browse image downloads** shows the full list. Entries marked **Download only** show the URL and checksum for manual use, and entries marked **Windows recipe** open instructions for supplying VirtIO and Cloudbase-Init inputs.
 
+Preview entries have a build configuration and should be checked with their required packages and media. The shared Linux ISO builder uses Autoinstall, Preseed, or Kickstart according to the distribution. The cloud disk builder starts from the vendor disk and uses APT or DNF.
+
 To save an original ISO or cloud disk, choose **Download original image** in the main menu. Pick the distribution, release, file type, and architecture, then confirm the download. The file keeps its original name and is saved under `images/cache/<distribution>/<release>/<architecture>/`. Image Factory verifies the catalog checksum when available. The confirmation shows when an entry, such as some Windows Evaluation ISOs, has no recorded checksum.
 
 Downloads show the amount received and transfer speed, plus the percentage and estimated time remaining when the size is known. Builds and standalone downloads in the same workspace can reuse a cached base image with the matching SHA-256. Each build customizes a private working copy of the source, then saves the finished image under `images/artifacts/`.
 
-Set **Image name and format → Disk format** or the recipe's `output.format` to `qcow2`, `raw`, `img`, `vdi`, or `vmdk`. IMG saves RAW data with an `.img` extension. Use VDI as an existing VirtualBox hard disk or the single-file VMDK as an existing VMware Workstation or Fusion hard disk. Keep the build's x86-64 guest and BIOS boot mode when configuring the VM. ESXi can require a disk import. Image Factory verifies exported disks with QEMU/KVM. Use ISO for installation media in the recipe's `source`.
+Set **Image name and format → Disk format** or the recipe's `output.format` to `qcow2`, `raw`, `img`, `vdi`, or `vmdk`. IMG saves RAW data with an `.img` extension. Use VDI as an existing VirtualBox hard disk or the single-file VMDK as an existing VMware Workstation or Fusion hard disk. Configure the VM with the guest architecture and firmware listed in the plan. ESXi can require a disk import. Image Factory verifies exported disks with QEMU/KVM. Use ISO for installation media in the recipe's `source`.
 
 Image Factory reads `images/sources/<distribution>/<release>.yaml` at runtime. Add approved recipe sources under `build_images` in a release file. The `iso` and `cloud` sections supply the manual download list. Approved HTTPS hosts and guides live in `images/settings.yaml`. Verified remote build media are cached under `images/cache/<sha256>.iso` or `images/cache/<sha256>.img`.
 
@@ -106,6 +110,8 @@ For a local copy of the Ubuntu 24.04 Server amd64 installation ISO, use `source.
 Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` and `prlimit` on the build host. The build requires at least 4096 MiB of RAM and a 32 GiB virtual disk. The CLI checks space for the guest disk and staged media before installation. It caps the disposable validation overlay to leave a host disk reserve.
 
 For Microsoft Evaluation media, copy the [Evaluation recipe](examples/windows-server-2022-eval.yaml) to `windows.yaml` and enter your VirtIO and Cloudbase-Init paths and SHA-256 checksums. Run `image-factory plan -f windows.yaml` to review the inputs. Run `image-factory build -f windows.yaml` to download and use the catalog ISO. Use a local ISO for licensed Standard media.
+
+Windows Server 2016, 2019, and 2025 use the same installer template as preview targets. Set the release-specific adapter and catalog source ID, supply the approved ISO checksum as `source.sha256`, and use the matching Desktop Experience edition, WIM index, and VirtIO drivers. Windows Server 2012 is available under **Download original image**.
 
 Create a recipe using the structure below. Replace each digest placeholder with the corresponding approved SHA-256. Set `image_index` to the Standard Desktop Experience image index on your ISO. For authorized evaluation media, use `ServerStandardEval` as the edition.
 

@@ -13,7 +13,23 @@ fi
 # Installer state can contain seed data and can override cloud networking.
 rm -rf /var/log/installer
 rm -f /etc/cloud/cloud.cfg.d/subiquity-disable-cloudinit-networking.cfg
-cloud-init clean --logs --seed --machine-id --configs network
+clean_help=$(cloud-init clean --help 2>/dev/null || true)
+case "$clean_help" in
+    *--configs*--machine-id*|*--machine-id*--configs*)
+        cloud-init clean --logs --seed --machine-id --configs network
+        ;;
+    *)
+        if test -n "$clean_help"; then
+            cloud-init clean --logs
+        else
+            rm -rf /var/lib/cloud/instances /var/lib/cloud/instance /var/lib/cloud/data /var/lib/cloud/sem
+            rm -f /var/log/cloud-init.log /var/log/cloud-init-output.log
+        fi
+        rm -rf /var/lib/cloud/seed
+        rm -f /etc/netplan/50-cloud-init.yaml /etc/network/interfaces.d/50-cloud-init.cfg
+        : > /etc/machine-id
+        ;;
+esac
 rm -f /etc/ssh/ssh_host_* /var/lib/systemd/random-seed
 sync
 systemctl poweroff

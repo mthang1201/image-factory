@@ -10,9 +10,9 @@ Copy-Item -Path $payload -Destination $root
 
 $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $settings = Get-Content "$root\settings.json" -Raw | ConvertFrom-Json
-if ($os.CurrentBuildNumber -ne '20348' -or $os.EditionID -ne $settings.edition -or
+if ($os.CurrentBuildNumber -ne $settings.build_number -or $os.EditionID -ne $settings.edition -or
     $os.InstallationType -ne 'Server') {
-    throw 'Installation media must match the selected Windows Server 2022 Standard Desktop Experience edition.'
+    throw 'Installation media must match the selected Windows Server build and Desktop Experience edition.'
 }
 
 $inventory = [ordered]@{}

@@ -57,3 +57,23 @@ build_images:
     url: https://releases.ubuntu.com/24.04/ubuntu-24.04.4-live-server-amd64.iso
     sha256: e907d92eeec9df64163a7e454cbc8d7755e8ddc7ed42f99dbc80c40f1a138433
     download_bytes: 3405469696
+  ubuntu-24.04-arm64-disk:
+    title: Ubuntu 24.04 Cloud Image
+    adapter: ubuntu-24.04
+    kind: disk
+    format: qcow2
+    architecture: arm64
+    firmware: uefi
+    url: https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/ubuntu-24.04-minimal-cloudimg-arm64.img
+    sha256: 2918d259f1cf0139b452a6c77d780bda5bffd32368f9065931273947737910f7
+    preview: true
+  ubuntu-24.04-arm64-iso:
+    title: Ubuntu 24.04 Installer ISO
+    adapter: ubuntu-24.04
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.5-live-server-arm64.iso
+    sha256: f12484464c7d4d73e2167e0a7dbda1e669f8fae9bcf778dc0944937034b320cb
+    preview: true

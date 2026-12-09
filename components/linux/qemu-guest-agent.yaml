@@ -1,4 +1,23 @@
 id: qemu-guest-agent
 version: 1
-supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+supported_adapters:
+  - ubuntu-16.04
+  - ubuntu-18.04
+  - ubuntu-20.04
+  - ubuntu-22.04
+  - ubuntu-24.04
+  - ubuntu-25.10
+  - ubuntu-26.04
+  - ubuntu-26.10
+  - debian-12
+  - debian-13
+  - debian-14
+  - centos-stream-9
+  - centos-stream-10
+  - almalinux-8
+  - almalinux-9
+  - almalinux-10
+  - rocky-linux-8
+  - rocky-linux-9
+  - rocky-linux-10
 packages: [qemu-guest-agent]

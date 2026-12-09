@@ -1,10 +1,14 @@
 #!/bin/sh
 set -eu
-sudo cloud-init status --wait
+if command -v cloud-init >/dev/null 2>&1; then
+    sudo cloud-init status --wait
+fi
 . /etc/os-release
-test "$ID" = "$IMAGE_FACTORY_RPM_DISTRO"
-test "${VERSION_ID%%.*}" = 9
-test "$(rpm --eval '%{_arch}')" = x86_64
+test "$ID" = "$IMAGE_FACTORY_DISTRO"
+test "${VERSION_ID%%.*}" = "$IMAGE_FACTORY_RELEASE"
+expected_arch=x86_64
+test "$IMAGE_FACTORY_ARCHITECTURE" != arm64 || expected_arch=aarch64
+test "$(rpm --eval '%{_arch}')" = "$expected_arch"
 
 inputs=/tmp/image-factory-inputs
 if test -e "$inputs/update"; then

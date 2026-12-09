@@ -1,0 +1,198 @@
+packer {
+  required_version = "= 1.14.2"
+  required_plugins {
+    qemu = {
+      source  = "github.com/hashicorp/qemu"
+      version = "= 1.1.8"
+    }
+  }
+}
+
+variable "source_image" {
+  type        = string
+  description = "Absolute path to the verified Linux installation ISO."
+}
+
+variable "work_dir" {
+  type        = string
+  description = "Unique private absolute directory containing the ephemeral build key."
+}
+
+variable "source_sha256" {
+  type = string
+}
+
+variable "inputs_dir" {
+  type    = string
+  default = ""
+}
+
+variable "firmware" {
+  type    = string
+  default = ""
+}
+
+variable "architecture" {
+  type    = string
+  default = "amd64"
+}
+
+variable "guest_distro" {
+  type    = string
+  default = "ubuntu"
+}
+
+variable "guest_release" {
+  type    = string
+  default = "24.04"
+}
+
+variable "installer" {
+  type    = string
+  default = "autoinstall"
+}
+
+variable "install_repository" {
+  type    = string
+  default = ""
+}
+
+variable "output_format" {
+  type    = string
+  default = "qcow2"
+}
+
+variable "disk_size_gib" {
+  type    = number
+  default = 8
+}
+
+variable "cpus" {
+  type    = number
+  default = 2
+}
+
+variable "memory_mb" {
+  type    = number
+  default = 1536
+}
+
+locals {
+  arm        = var.architecture == "arm64"
+  console    = local.arm ? "ttyAMA0" : "ttyS0"
+  answer_url = "http://10.0.2.2:{{ .HTTPPort }}"
+  preseed    = "auto=true priority=critical netcfg/choose_interface=auto url=${local.answer_url}/preseed.cfg console=${local.console},115200n8 ---"
+  auto = [
+    "c<wait>",
+    "linux /casper/vmlinuz autoinstall console=${local.console},115200n8 ---<enter><wait>",
+    "initrd /casper/initrd<enter><wait>",
+    "boot<enter>",
+  ]
+  bios = {
+    preseed = ["<esc><wait>", "install ${local.preseed}<enter>"]
+    kickstart = [
+      "<home><tab><wait>",
+      " inst.ks=${local.answer_url}/kickstart.cfg inst.text ip=dhcp console=${local.console},115200n8<enter>",
+    ]
+  }
+  arm_grub = {
+    preseed = [
+      "c<wait>",
+      "if [ -f /install.a64/vmlinuz ]; then set k=/install.a64/vmlinuz; set r=/install.a64/initrd.gz; else set k=/linux; set r=/initrd.gz; fi<enter><wait>",
+      "linux $k ${local.preseed}<enter><wait>",
+      "initrd $r<enter><wait>",
+      "boot<enter>",
+    ]
+    kickstart = [
+      "c<wait>",
+      "linux /images/pxeboot/vmlinuz inst.stage2=cdrom inst.ks=${local.answer_url}/kickstart.cfg inst.text ip=dhcp console=${local.console},115200n8<enter><wait>",
+      "initrd /images/pxeboot/initrd.img<enter><wait>",
+      "boot<enter>",
+    ]
+  }
+}
+
+source "qemu" "linux" {
+  iso_url          = var.source_image
+  iso_checksum     = "sha256:${var.source_sha256}"
+  disk_image       = false
+  use_backing_file = false
+  format           = var.output_format
+  disk_size        = "${var.disk_size_gib}G"
+  output_directory = "${var.work_dir}/disk"
+  vm_name          = "image.${var.output_format}"
+
+  accelerator      = "kvm"
+  qemu_binary      = var.architecture == "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64"
+  machine_type     = var.architecture == "arm64" ? "virt" : "pc"
+  cdrom_interface  = var.architecture == "arm64" ? "virtio-scsi" : ""
+  firmware         = var.architecture == "arm64" ? "" : var.firmware
+  cpu_model        = "host"
+  cpus             = var.cpus
+  memory           = var.memory_mb
+  disk_interface   = "virtio"
+  net_device       = "virtio-net"
+  headless         = true
+  vnc_bind_address = "127.0.0.1"
+  boot_wait        = "8s"
+  vga              = local.arm ? "virtio" : ""
+  boot_command = split("|", var.installer == "autoinstall" ? join("|", local.auto) : (
+    local.arm ? join("|", local.arm_grub[var.installer]) : join("|", local.bios[var.installer])
+  ))
+  http_bind_address = "127.0.0.1"
+  http_content = var.installer == "autoinstall" ? {} : {
+    (var.installer == "kickstart" ? "/kickstart.cfg" : "/preseed.cfg") = templatefile(
+      "${abspath(path.root)}/${var.installer}.pkrtpl", {
+        public_key         = trimspace(file("${var.work_dir}/build_key.pub"))
+        install_repository = var.install_repository
+        architecture       = var.architecture
+        mirror_host        = var.guest_distro == "debian" ? "deb.debian.org" : local.arm ? "ports.ubuntu.com" : "archive.ubuntu.com"
+        mirror_path        = var.guest_distro == "debian" ? "/debian" : local.arm ? "/ubuntu-ports" : "/ubuntu"
+    })
+  }
+  qemuargs = concat([
+    ["-serial", "file:${var.work_dir}/installer.log"],
+    ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"]
+  ], var.architecture == "arm64" ? [["-bios", var.firmware]] : [])
+
+  cd_label = "CIDATA"
+  cd_content = var.installer == "autoinstall" ? {
+    "meta-data" = "instance-id: iid-build-${basename(var.work_dir)}\nlocal-hostname: factory-build\n"
+    "user-data" = templatefile("${abspath(path.root)}/autoinstall.pkrtpl", {
+      public_key = trimspace(file("${var.work_dir}/build_key.pub"))
+    })
+  } : {}
+
+  ssh_username         = "factory-build"
+  ssh_private_key_file = "${var.work_dir}/build_key"
+  ssh_timeout          = "35m"
+  shutdown_command     = "sudo systemd-run --quiet --on-active=3s /bin/sh /run/image-factory-finalize"
+  shutdown_timeout     = "3m"
+}
+
+build {
+  sources = ["source.qemu.linux"]
+
+  provisioner "shell" {
+    inline = ["mkdir -m 700 /tmp/image-factory-inputs"]
+  }
+
+  provisioner "file" {
+    source      = var.inputs_dir == "" ? "${path.root}/../disk/defaults/" : "${var.inputs_dir}/"
+    destination = "/tmp/image-factory-inputs/"
+  }
+
+  provisioner "file" {
+    source      = "${path.root}/../disk/finalize.sh"
+    destination = "/tmp/image-factory-finalize"
+  }
+
+  provisioner "shell" {
+    environment_vars = ["IMAGE_FACTORY_DISTRO=${var.guest_distro}", "IMAGE_FACTORY_RELEASE=${var.guest_release}", "IMAGE_FACTORY_ARCHITECTURE=${var.architecture}"]
+    script           = var.installer == "kickstart" ? "${path.root}/../disk/provision-rpm.sh" : "${path.root}/../disk/provision.sh"
+  }
+
+  post-processor "manifest" {
+    output = "${var.work_dir}/packer-manifest.json"
+  }
+}

@@ -11,3 +11,34 @@ iso:
     url: https://ports.ubuntu.com/ubuntu-ports/dists/xenial/main/installer-arm64/current/images/netboot/mini.iso
     sha256: ca2ca8d79ff266c14be28457738560ed1dc1f9ee8c0dd43983a9fa717ef5181c
     installer: legacy-netboot
+build_images:
+  ubuntu-16.04-amd64-disk:
+    title: Ubuntu 16.04 Cloud Image
+    adapter: ubuntu-16.04
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud-images.ubuntu.com/minimal/releases/xenial/release-20210929/ubuntu-16.04-minimal-cloudimg-amd64-disk1.img
+    sha256: 7658ec30373e7ad1a1858744f395a89713d333721d7d1986ee8b71680b81a0a9
+    preview: true
+  ubuntu-16.04-amd64-iso:
+    title: Ubuntu 16.04 Installer ISO
+    adapter: ubuntu-16.04
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://archive.ubuntu.com/ubuntu/dists/xenial/main/installer-amd64/current/images/netboot/mini.iso
+    sha256: 655d1ec0a7415b4d963e7f2c40e3d56bd135907dda2cedd0c75209ced3a63103
+    preview: true
+  ubuntu-16.04-arm64-iso:
+    title: Ubuntu 16.04 Installer ISO
+    adapter: ubuntu-16.04
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://ports.ubuntu.com/ubuntu-ports/dists/xenial/main/installer-arm64/current/images/netboot/mini.iso
+    sha256: ca2ca8d79ff266c14be28457738560ed1dc1f9ee8c0dd43983a9fa717ef5181c
+    preview: true

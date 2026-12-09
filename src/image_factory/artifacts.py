@@ -39,11 +39,13 @@ def lock(root):
         yield
 
 
-def artifact_name(recipe, finished=None):
+def artifact_name(recipe, finished=None, *, architecture="amd64"):
     date = datetime.fromisoformat(finished).strftime("%Y%m%dT%H%M%SZ") if finished else "<UTC-build-time>"
     name = recipe.name
     if name != recipe.adapter and not name.startswith(f"{recipe.adapter}-"):
         name = f"{recipe.adapter}-{name}"
+    if architecture == "arm64":
+        name = f"{name}-arm64"
     return f"{name}-v{recipe.version}-{date}.{recipe.output.format}"
 
 

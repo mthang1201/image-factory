@@ -1,0 +1,36 @@
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+d-i netcfg/choose_interface select auto
+d-i netcfg/get_hostname string factory-build
+d-i netcfg/get_domain string local
+d-i mirror/country string manual
+d-i mirror/http/hostname string ${mirror_host}
+d-i mirror/http/directory string ${mirror_path}
+d-i mirror/http/proxy string
+d-i passwd/root-login boolean false
+d-i passwd/user-fullname string Image Factory
+d-i passwd/username string factory-build
+d-i passwd/user-password-crypted password !
+d-i clock-setup/utc boolean true
+d-i time/zone string UTC
+d-i partman-auto/disk string /dev/vda
+d-i partman-auto/method string regular
+d-i partman-auto/choose_recipe select atomic
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+d-i apt-setup/use_mirror boolean true
+apt-cdrom-setup apt-setup/cdrom/set-first boolean false
+d-i apt-setup/disable-cdrom-entries boolean true
+d-i pkgsel/run_tasksel boolean false
+d-i pkgsel/include string openssh-server sudo cloud-init
+popularity-contest popularity-contest/participate boolean false
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/force-efi-extra-removable boolean true
+d-i grub-installer/bootdev string /dev/vda
+d-i preseed/late_command string \
+    in-target install -d -m 0700 -o factory-build -g factory-build /home/factory-build/.ssh; \
+    in-target install -d /var/lib/cloud/seed/nocloud; \
+    in-target sh -c "echo '${public_key}' > /home/factory-build/.ssh/authorized_keys; chown factory-build:factory-build /home/factory-build/.ssh/authorized_keys; chmod 0600 /home/factory-build/.ssh/authorized_keys; echo 'factory-build ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/91-image-factory; chmod 0440 /etc/sudoers.d/91-image-factory; printf '%s\n' 'instance-id: iid-build-install' 'local-hostname: factory-build' > /var/lib/cloud/seed/nocloud/meta-data; printf '%s\n' '#cloud-config' '{}' > /var/lib/cloud/seed/nocloud/user-data"
+d-i finish-install/reboot_in_progress note

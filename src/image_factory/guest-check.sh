@@ -16,6 +16,19 @@ fi
 distro=$4
 . /etc/os-release
 test "$ID" = "$distro"
+if test -n "$5"; then
+    case "$distro" in
+        ubuntu) test "${VERSION_ID:-}" = "$5" ;;
+        debian)
+            if test "$5" = 14 && test -z "${VERSION_ID:-}"; then
+                test "${VERSION_CODENAME:-}" = forky
+            else
+                test "${VERSION_ID:-}" = "$5"
+            fi
+            ;;
+        *) test "${VERSION_ID%%.*}" = "$5" ;;
+    esac
+fi
 for key_file in /root/.ssh/authorized_keys "/home/$3/.ssh/authorized_keys"; do
     case "$key_file" in
         /root/*) expected_key= ;;
@@ -30,10 +43,10 @@ for key_file in /root/.ssh/authorized_keys "/home/$3/.ssh/authorized_keys"; do
         exit 1
     fi
 done
-shift 4
+shift 5
 for requested in cloud-init qemu-guest-agent "$@"; do
     package=${requested%%=*}
-    if test "$distro" = ubuntu; then
+    if test "$distro" = ubuntu || test "$distro" = debian; then
         test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed
         installed=$(dpkg-query -W -f='${Version}' "$package")
     else

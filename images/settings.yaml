@@ -4,6 +4,13 @@ allowed_https_hosts:
 - cloud.centos.org
 - download.rockylinux.org
 - software-static.download.prss.microsoft.com
+- cdimage.ubuntu.com
+- archive.ubuntu.com
+- ports.ubuntu.com
+- cdimage.debian.org
+- cloud.debian.org
+- mirror.stream.centos.org
+- repo.almalinux.org
 guides:
   octavia-amphora:
     title: OpenStack Octavia Amphora

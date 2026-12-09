@@ -2,8 +2,13 @@
 set -eu
 sudo cloud-init status --wait
 . /etc/os-release
-test "$ID" = ubuntu && test "$VERSION_ID" = 24.04 || exit 1
-test "$(dpkg --print-architecture)" = amd64
+test "$ID" = "$IMAGE_FACTORY_DISTRO"
+if test "$ID" = debian && test "$IMAGE_FACTORY_RELEASE" = 14 && test -z "${VERSION_ID:-}"; then
+    test "${VERSION_CODENAME:-}" = forky
+else
+    test "${VERSION_ID:-}" = "$IMAGE_FACTORY_RELEASE"
+fi
+test "$(dpkg --print-architecture)" = "$IMAGE_FACTORY_ARCHITECTURE"
 inputs=/tmp/image-factory-inputs
 apt_install() {
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 "$@"

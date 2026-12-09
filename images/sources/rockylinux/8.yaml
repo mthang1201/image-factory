@@ -8,3 +8,24 @@ iso:
     url: https://download.rockylinux.org/pub/rocky/8.10/isos/aarch64/Rocky-8.10-aarch64-minimal.iso
     sha256: 911a048c8b7b70eb671c3e6e161b02b47d182cd0b68c1ab97d16dc95a0d466d9
     installer: minimal-iso
+build_images:
+  rocky-linux-8-amd64-iso:
+    title: Rocky Linux 8 Installer ISO
+    adapter: rocky-linux-8
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://download.rockylinux.org/pub/rocky/8.10/isos/x86_64/Rocky-8.10-x86_64-minimal.iso
+    sha256: 231d21db029e900b305d8e23ff7a61d06bb4e873cb170bd4a85f4e6dd896748f
+    preview: true
+  rocky-linux-8-arm64-iso:
+    title: Rocky Linux 8 Installer ISO
+    adapter: rocky-linux-8
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://download.rockylinux.org/pub/rocky/8.10/isos/aarch64/Rocky-8.10-aarch64-minimal.iso
+    sha256: 911a048c8b7b70eb671c3e6e161b02b47d182cd0b68c1ab97d16dc95a0d466d9
+    preview: true

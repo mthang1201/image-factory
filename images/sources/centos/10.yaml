@@ -14,3 +14,46 @@ iso:
     url: https://mirror.stream.centos.org/10-stream/BaseOS/aarch64/iso/CentOS-Stream-10-20261207.0-aarch64-boot.iso
     sha256: 0ec1f5b24c0ded0beb11b21e843c6aead64638d066b11e12532578917fa30dc6
     installer: boot
+build_images:
+  centos-stream-10-amd64-iso:
+    title: CentOS Stream 10 Installer ISO
+    adapter: centos-stream-10
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://mirror.stream.centos.org/10-stream/BaseOS/x86_64/iso/CentOS-Stream-10-20261207.0-x86_64-boot.iso
+    sha256: 8e5039139c0021ee8397bde9b232571acc648a8243360ee156cfdec846235a34
+    preview: true
+    install_repository: https://mirror.stream.centos.org/10-stream/BaseOS/x86_64/os/
+  centos-stream-10-amd64-disk:
+    title: CentOS Stream 10 Cloud Image
+    adapter: centos-stream-10
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-20261130.0.x86_64.qcow2
+    sha256: 8eef589b5934dd8b3b96fc974a3b5a3d9b47fbf864ea08f9f1f82de13a09615f
+    preview: true
+  centos-stream-10-arm64-disk:
+    title: CentOS Stream 10 Cloud Image
+    adapter: centos-stream-10
+    kind: disk
+    format: qcow2
+    architecture: arm64
+    firmware: uefi
+    url: https://cloud.centos.org/centos/10-stream/aarch64/images/CentOS-Stream-GenericCloud-10-20261130.0.aarch64.qcow2
+    sha256: a1e5d5ff7fcdff2d46cfc3c8297d9346f2587e59f801318fd8cb49425b4043af
+    preview: true
+  centos-stream-10-arm64-iso:
+    title: CentOS Stream 10 Installer ISO
+    adapter: centos-stream-10
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://mirror.stream.centos.org/10-stream/BaseOS/aarch64/iso/CentOS-Stream-10-20261207.0-aarch64-boot.iso
+    sha256: 0ec1f5b24c0ded0beb11b21e843c6aead64638d066b11e12532578917fa30dc6
+    preview: true
+    install_repository: https://mirror.stream.centos.org/10-stream/BaseOS/aarch64/os/

@@ -1,0 +1,33 @@
+text
+lang en_US.UTF-8
+keyboard us
+timezone UTC --utc
+network --bootproto=dhcp --device=link --activate --onboot=yes --hostname=factory-build
+rootpw --lock
+user --name=factory-build
+sshkey --username=factory-build "${public_key}"
+%{ if install_repository != "" ~}
+url --url="${install_repository}"
+%{ else ~}
+cdrom
+%{ endif ~}
+bootloader --boot-drive=vda%{ if architecture == "amd64" } --location=mbr%{ endif }
+ignoredisk --only-use=vda
+zerombr
+clearpart --all --initlabel --drives=vda
+autopart --type=plain --nohome
+firstboot --disable
+eula --agreed
+reboot --eject
+
+%packages
+@core
+openssh-server
+sudo
+%end
+
+%post --erroronfail
+printf 'factory-build ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/91-image-factory
+chmod 0440 /etc/sudoers.d/91-image-factory
+systemctl enable sshd.service
+%end

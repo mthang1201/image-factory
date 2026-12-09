@@ -11,3 +11,34 @@ iso:
     url: https://ports.ubuntu.com/ubuntu-ports/dists/bionic/main/installer-arm64/current/images/netboot/mini.iso
     sha256: 051f58d1d7b5288308edd5a9c299df9e98743e86afe30c2e4f838b2dedef8cef
     installer: legacy-netboot
+build_images:
+  ubuntu-18.04-amd64-disk:
+    title: Ubuntu 18.04 Cloud Image
+    adapter: ubuntu-18.04
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud-images.ubuntu.com/minimal/releases/bionic/release-20230602/ubuntu-18.04-minimal-cloudimg-amd64.img
+    sha256: 2d9755669c499e88d51da0638cd20e0983a248828e2153906c013bea0ee2f45a
+    preview: true
+  ubuntu-18.04-amd64-iso:
+    title: Ubuntu 18.04 Installer ISO
+    adapter: ubuntu-18.04
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://archive.ubuntu.com/ubuntu/dists/bionic/main/installer-amd64/current/images/netboot/mini.iso
+    sha256: bed8a55ae2a657f8349fe3271097cff3a5b8c3d1048cf258568f1601976fa30d
+    preview: true
+  ubuntu-18.04-arm64-iso:
+    title: Ubuntu 18.04 Installer ISO
+    adapter: ubuntu-18.04
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://ports.ubuntu.com/ubuntu-ports/dists/bionic/main/installer-arm64/current/images/netboot/mini.iso
+    sha256: 051f58d1d7b5288308edd5a9c299df9e98743e86afe30c2e4f838b2dedef8cef
+    preview: true

@@ -10,7 +10,7 @@ packer {
 
 variable "source_image" {
   type        = string
-  description = "Absolute path to the verified Authorized Windows Server 2022 installation ISO."
+  description = "Absolute path to the verified Windows Server installation ISO."
 }
 
 variable "work_dir" {

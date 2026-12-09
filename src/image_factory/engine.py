@@ -19,8 +19,8 @@ import uuid
 import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
-from .config import (ARTIFACT_DIR, DISK_SUFFIXES, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS,
-                     WINDOWS, check_url, download_releases)
+from .config import (ARTIFACT_DIR, DISK_SUFFIXES, CatalogSource, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS,
+                     WINDOWS, WINDOWS_RELEASES, check_url, download_releases, linux_installer)
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
@@ -29,15 +29,18 @@ from .windows import boot_windows, prepare_windows
 GIB = 1024**3
 WINDOWS_DISK_RESERVE = 6 * GIB
 WINDOWS_OVERLAY_MIN = GIB
-TOOLS = ("packer", "qemu-system-x86_64", "qemu-img", "genisoimage", "ssh", "ssh-keygen", "curl")
-
-
-def doctor():
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise ValueError("Builds require a Linux x86_64 host with KVM.")
+def doctor(architecture="amd64"):
+    if architecture not in {"amd64", "arm64"}:
+        raise ValueError("Choose amd64 or arm64")
+    arm = architecture == "arm64"
+    host_arch = "aarch64" if arm else "x86_64"
+    qemu = f"qemu-system-{host_arch}"
+    commands = ("packer", qemu, "qemu-img", "genisoimage", "ssh", "ssh-keygen", "curl")
+    if platform.system() != "Linux" or platform.machine() != host_arch:
+        raise ValueError(f"{architecture} builds require a Linux {host_arch} host with KVM.")
     if os.geteuid() == 0:
         raise ValueError("Run as the dedicated non-root build account")
-    missing = [tool for tool in TOOLS if not shutil.which(tool)]
+    missing = [tool for tool in commands if not shutil.which(tool)]
     if missing:
         raise ValueError(f"Install the missing tools: {', '.join(missing)}")
     try:
@@ -49,22 +52,26 @@ def doctor():
     tools = {tool: subprocess.check_output(
         [tool, "version" if tool == "packer" else "--version"], text=True,
         env={**os.environ, "CHECKPOINT_DISABLE": "1"}
-    ).splitlines()[0] for tool in TOOLS[:3]}
+    ).splitlines()[0] for tool in commands[:3]}
     if tools["packer"] != "Packer v1.14.2":
         raise ValueError("Install the pinned Packer version 1.14.2")
     tools["packer-plugin-qemu"] = "1.1.8"
-    candidates = (Path.home() / "firmware/bios-256k.bin",
-                  Path("/usr/share/seabios/bios-256k.bin"))
+    settings = "IMAGE_FACTORY_ARM_FIRMWARE" if arm else "IMAGE_FACTORY_SEABIOS"
+    firmware_name = "AArch64 UEFI" if arm else "SeaBIOS"
+    candidates = (Path("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd"),) if arm else (
+        Path.home() / "firmware/bios-256k.bin", Path("/usr/share/seabios/bios-256k.bin"),
+    )
     firmware = next((path for path in candidates if path.is_file()), None)
-    if explicit := os.environ.get("IMAGE_FACTORY_SEABIOS"):
+    if explicit := os.environ.get(settings):
         firmware = Path(explicit).resolve()
     if firmware is None or not firmware.is_file():
-        raise ValueError("Install SeaBIOS or set IMAGE_FACTORY_SEABIOS to the BIOS binary")
-    bios = firmware.read_bytes()
-    version = re.search(rb"(?:rel-)?[0-9]+\.[0-9]+\.[0-9]+-(?:debian|ubuntu|release)[a-zA-Z0-9.+_-]*", bios)
+        raise ValueError(f"Install {firmware_name} or set {settings} to the firmware binary")
+    version = None if arm else re.search(
+        rb"(?:rel-)?[0-9]+\.[0-9]+\.[0-9]+-(?:debian|ubuntu|release)[a-zA-Z0-9.+_-]*", firmware.read_bytes(),
+    )
     tools["firmware"] = {
         "path": str(firmware.resolve()), "sha256": sha256(firmware),
-        "version": version.group().decode() if version else "SeaBIOS (see binary digest)",
+        "version": version.group().decode() if version else f"{firmware_name} (see binary digest)",
     }
     return {"hostname": platform.node(), "tools": tools}
 
@@ -131,7 +138,7 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
                     log.flush()
                 if inventory is not None:
                     package = re.fullmatch(
-                        r"==> qemu\.(?:noble|windows): IMAGE_FACTORY_PACKAGE ([a-zA-Z0-9+._:\-]+) ([a-zA-Z0-9.+:~\-]+)",
+                        r"==> qemu\.(?:linux|noble|windows): IMAGE_FACTORY_PACKAGE ([a-zA-Z0-9+._:\-]+) ([a-zA-Z0-9.+:~\-]+)",
                         line.strip(),
                     )
                     if package:
@@ -222,11 +229,11 @@ def cached_source(path, digest, max_bytes):
             and sha256(path) == digest)
 
 
-def catalog_cache_paths(root, kind, digest):
+def catalog_cache_paths(root, kind, digest, url):
     for path, release in download_releases(root):
         entries = release.iso if kind == "iso" else release.cloud
         for architecture, image in entries.items():
-            if image.sha256 == digest:
+            if image.sha256 == digest or str(image.url) == url:
                 yield named_cache_path(root, path.parent.name, path.stem, architecture, image)
 
 
@@ -316,10 +323,12 @@ def acquire(root, plan, scratch, log):
         cached = root / "images/cache" / f"{expected}{suffix}"
         with source_cache_lock(root, expected):
             report("Checking the base image cache")
-            candidates = chain((cached,), catalog_cache_paths(root, plan.source["kind"], expected))
+            candidates = chain((cached,), catalog_cache_paths(root, plan.source["kind"], expected, plan.source["url"]))
             base = next((path for path in candidates if cached_source(path, expected, max_bytes)), None)
             if base is None:
-                download(plan.source["url"], source, max_bytes, plan.source.get("download_bytes"), log)
+                redirects = 5 if isinstance(plan.recipe.source, CatalogSource) else 0
+                download(plan.source["url"], source, max_bytes, plan.source.get("download_bytes"), log,
+                         redirects=redirects)
                 report("Checking the downloaded image against its SHA-256 checksum")
                 if sha256(source) != expected:
                     raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
@@ -369,10 +378,9 @@ def prepare_inputs(root, plan, scratch):
 
 def template_directory(root, adapter, kind):
     templates = root / "templates"
-    if adapter == WINDOWS:
-        return templates / "windows" / "iso" / "server-2022"
-    linux = templates / "linux" / kind
-    return linux if kind == "disk" else linux / adapter
+    if adapter in WINDOWS_RELEASES:
+        return templates / "windows" / "iso"
+    return templates / "linux" / kind
 
 
 def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware):
@@ -386,7 +394,7 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
     }
     var_file = scratch / "build.pkrvars.json"
     write_json(var_file, variables)
-    if plan.recipe.adapter != WINDOWS:
+    if plan.recipe.adapter not in WINDOWS_RELEASES:
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "image-factory",
                         "-f", work / "build_key"], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PACKER_LOG", "PKR_VAR_"))}
@@ -431,7 +439,7 @@ def export_disk(image, disk_format, size, log, *, reserve=GIB):
 
 
 def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmware,
-                    boot_test=True, expected_digest=None, windows=None, adapter=None):
+                    boot_test=True, expected_digest=None, windows=None, adapter=None, architecture="amd64"):
     options = {}
     if windows is not None:
         check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE)
@@ -441,8 +449,10 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
                                   overlay_min=WINDOWS_OVERLAY_MIN),
             "identity_fields": ("hostname", "machine_sid"),
         }
-    elif adapter in RPM_DISTROS:
-        options["boot_guest"] = partial(boot, rpm_distro=RPM_DISTROS[adapter])
+    elif adapter:
+        distro, release = adapter.rsplit("-", 1)
+        options["boot_guest"] = partial(boot, distro=RPM_DISTROS.get(adapter, distro), release=release,
+                                        rpm_distro=RPM_DISTROS.get(adapter), architecture=architecture)
     return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
                     firmware=firmware, expected_digest=expected_digest,
                     packages=[f"{key}={value}" for key, value in installed.items()], **options)
@@ -450,14 +460,15 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
 
 def run_build(root, plan):
     report("Checking the build host")
-    host = doctor()
+    architecture = plan.source.get("architecture", "amd64")
+    host = doctor(architecture) if architecture == "arm64" else doctor()
     recipe = plan.recipe
     disk_format = recipe.output.disk_format
     disk_size = recipe.build.disk_size_gib * GIB
     firmware = host["tools"]["firmware"]["path"]
     template = template_directory(root, recipe.adapter, plan.source["kind"])
-    windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus,
-               "memory_mb": recipe.build.memory_mb} if recipe.windows else None
+    windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus, "memory_mb": recipe.build.memory_mb,
+               "build_number": WINDOWS_RELEASES[recipe.adapter][0]} if recipe.windows else None
     if any(character in str(root) for character in ",\r\n"):
         raise ValueError("Project path must not contain commas or line breaks")
     with cancellation(), lock(root):
@@ -490,15 +501,26 @@ def run_build(root, plan):
                 if windows:
                     guest_vars = prepare_windows(root, template, scratch, plan)
                 else:
-                    guest_vars = {"inputs_dir": str(prepare_inputs(root, plan, scratch))}
-                    if recipe.adapter in RPM_DISTROS:
-                        guest_vars["rpm_distro"] = RPM_DISTROS[recipe.adapter]
+                    distro, release = recipe.adapter.rsplit("-", 1)
+                    rpm = recipe.adapter in RPM_DISTROS
+                    guest_vars = {
+                        "inputs_dir": str(prepare_inputs(root, plan, scratch)),
+                        "guest_distro": RPM_DISTROS.get(recipe.adapter, distro),
+                        "guest_release": release,
+                        "architecture": architecture,
+                    }
+                    if plan.source["kind"] == "iso":
+                        guest_vars.update(installer=linux_installer(recipe.adapter),
+                                          install_repository=plan.source.get("install_repository", ""))
+                    else:
+                        guest_vars["package_manager"] = "dnf" if rpm else "apt"
                 recipe.source.sha256 = plan.source["sha256"]
                 if isinstance(recipe.source, LocalSource):
                     recipe.source.path = plan.source["path"]
                 recipe.customization.local_packages = plan.local_packages
                 recipe.resolved = Resolution(
                     source_format=plan.source["format"], source_sha256=plan.source["sha256"],
+                    architecture=architecture, firmware=plan.source.get("firmware", "bios"),
                     components=plan.components, profile_version=plan.profile_version,
                     packages=plan.packages,
                 )
@@ -524,7 +546,7 @@ def run_build(root, plan):
             result = verify_artifact(
                 root, image, disk_format, disk_size,
                 boot_test=recipe.validation.boot_test, installed=inventory,
-                scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter,
+                scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter, architecture=architecture,
             )
             template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
             template_base = template.parent
@@ -532,10 +554,10 @@ def run_build(root, plan):
                 disk_template = template_directory(root, recipe.adapter, "disk")
                 template_base = disk_template.parent
                 template_files.extend(disk_template / file for file in (
-                    "provision.sh", "finalize.sh", "defaults/packages",
+                    "provision.sh", "provision-rpm.sh", "finalize.sh", "user-data.pkrtpl", "defaults/packages",
                 ))
             finished = timestamp()
-            destination = output / artifact_name(recipe, finished)
+            destination = output / artifact_name(recipe, finished, architecture=architecture)
             if any(path.exists() or path.is_symlink() for path in (destination, records / destination.name)):
                 destination = destination.with_stem(f"{destination.stem}-{build_id[:8]}")
             write_json(work / "manifest.json", {

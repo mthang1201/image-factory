@@ -2,9 +2,11 @@ status: testing
 cloud:
   amd64:
     url: https://cloud.debian.org/images/cloud/forky/daily/20261207-2685/debian-14-genericcloud-amd64-daily-20261207-2685.qcow2
+    sha256: 7600948762c1419a3b218a04e54425bb81fc042f0157d910d609eedafc708f7b
     sha512: 14d94724ab9e23b18226948528f7f4833692a33557f6f038177af80545ca0c8395c297e38d879cb1091abac01334ed120fe379bafff84070ceedc6a4fc161861
   arm64:
     url: https://cloud.debian.org/images/cloud/forky/daily/20261207-2685/debian-14-genericcloud-arm64-daily-20261207-2685.qcow2
+    sha256: 8cbf20e932a41cedad4c4dd4ba97f5958788e6a883edb2e392713cdc952ca090
     sha512: 6cfea29a9df22ec8a651d5de2e92d27e9d89ff52dff753c6defb688d2989a50b10b942fdbcc23b4a4fa9758cc532e8cbb559ab34666bb19208b4217279116362
 iso:
   amd64:
@@ -15,3 +17,45 @@ iso:
     url: https://cdimage.debian.org/cdimage/weekly-builds/arm64/iso-cd/debian-testing-arm64-netinst.iso
     sha256: af50d2b87f71bc84a6a78980010ed6219af7f6f40925e148f0e76af63f3ea7a1
     installer: netinst
+build_images:
+  debian-14-amd64-disk:
+    title: Debian 14 Cloud Image
+    adapter: debian-14
+    kind: disk
+    format: qcow2
+    architecture: amd64
+    firmware: bios
+    url: https://cloud.debian.org/images/cloud/forky/daily/20261207-2685/debian-14-genericcloud-amd64-daily-20261207-2685.qcow2
+    sha256: 7600948762c1419a3b218a04e54425bb81fc042f0157d910d609eedafc708f7b
+    preview: true
+  debian-14-amd64-iso:
+    title: Debian 14 Installer ISO
+    adapter: debian-14
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://cdimage.debian.org/cdimage/weekly-builds/amd64/iso-cd/debian-testing-amd64-netinst.iso
+    sha256: 9ea4e7143c3e175b84bdbe91b90c824b6e0ba535a0a0413b89d428036726ff45
+    preview: true
+  debian-14-arm64-iso:
+    title: Debian 14 Installer ISO
+    adapter: debian-14
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://cdimage.debian.org/cdimage/weekly-builds/arm64/iso-cd/debian-testing-arm64-netinst.iso
+    sha256: af50d2b87f71bc84a6a78980010ed6219af7f6f40925e148f0e76af63f3ea7a1
+    preview: true
+  debian-14-arm64-disk:
+    title: Debian 14 Cloud Image
+    adapter: debian-14
+    kind: disk
+    format: qcow2
+    architecture: arm64
+    firmware: uefi
+    url: https://cloud.debian.org/images/cloud/forky/daily/20261207-2685/debian-14-genericcloud-arm64-daily-20261207-2685.qcow2
+    sha256: 8cbf20e932a41cedad4c4dd4ba97f5958788e6a883edb2e392713cdc952ca090
+    preview: true
+    download_bytes: 351469568

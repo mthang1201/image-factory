@@ -10,6 +10,7 @@ import time
 import uuid
 
 from .validation import sha256, stop_vm
+from .config import WINDOWS_RELEASES
 
 
 DRIVERS = {"viostor": "storage", "netkvm": "network", "vioserial": "serial"}
@@ -21,7 +22,7 @@ def copy_approved(root, reference, target):
         raise ValueError(f"Approved Windows media checksum does not match: {reference.path}")
 
 
-def extract_virtio(iso, seed, inputs):
+def extract_virtio(iso, seed, inputs, driver_release="2k22"):
     command = ["isoinfo", "-i", iso]
     details = subprocess.check_output([*command, "-d"], text=True)
     if "Rock Ridge signatures" in details:
@@ -32,7 +33,7 @@ def extract_virtio(iso, seed, inputs):
     for source, target in DRIVERS.items():
         destination = seed / "drivers" / target
         destination.mkdir(parents=True)
-        prefix = f"/{source}/2k22/amd64/"
+        prefix = f"/{source}/{driver_release}/amd64/"
         files = []
         for entry in listing.splitlines():
             item = entry.casefold()
@@ -44,7 +45,7 @@ def extract_virtio(iso, seed, inputs):
                 with (destination / filename).open("wb") as output:
                     subprocess.run([*command, "-x", entry], stdout=output, check=True)
         if not {".cat", ".inf", ".sys"}.issubset({Path(name).suffix for name in files}):
-            raise ValueError(f"VirtIO ISO must contain signed amd64 Server 2022 {source} drivers")
+            raise ValueError(f"VirtIO ISO must contain signed {driver_release} amd64 {source} drivers")
     for entry in listing.splitlines():
         if entry.casefold().split(";", 1)[0] == "/guest-agent/qemu-ga-x86_64.msi":
             with (inputs / "01-guest-agent.msi").open("wb") as output:
@@ -63,14 +64,15 @@ def prepare_windows(root, template, scratch, plan):
     inputs.mkdir(parents=True)
     iso = scratch / "virtio.iso"
     copy_approved(root, settings.virtio_iso, iso)
-    extract_virtio(iso, seed, inputs)
+    build_number, driver_release = WINDOWS_RELEASES[recipe.adapter]
+    extract_virtio(iso, seed, inputs, driver_release)
     iso.unlink()
     copy_approved(root, settings.cloudbase_init_msi, inputs / "02-cloudbase.msi")
     for index, item in enumerate(plan.local_packages):
         copy_approved(root, item, inputs / f"03-package-{index:03}.msi")
     shutil.copyfile(template / "finalize.ps1", inputs / "finalize.ps1")
     shutil.copyfile(template / "bootstrap.ps1", seed / "bootstrap.ps1")
-    (inputs / "settings.json").write_text(json.dumps({"edition": settings.edition}))
+    (inputs / "settings.json").write_text(json.dumps({"edition": settings.edition, "build_number": build_number}))
     password = "Aa1!" + secrets.token_hex(32)
     answer = (template / "Autounattend.xml.tpl").read_text()
     (seed / "Autounattend.xml").write_text(
@@ -96,7 +98,8 @@ def boot_windows(image, directory, disk_format, packages, firmware, *, template,
     script = (template / "boot-check.ps1").read_text()
     (data / "user_data").write_text(
         script.replace("@EXPECTED@", json.dumps(inventory)).replace("@NONCE@", nonce)
-        .replace("@EDITION@", settings["edition"]))
+        .replace("@EDITION@", settings["edition"])
+        .replace("@BUILD@", settings.get("build_number", "20348")))
     subprocess.run(["genisoimage", "-quiet", "-o", "seed.iso", "-V", "config-2",
                     "-J", "-r", "-graft-points", "openstack=openstack"], cwd=directory, check=True)
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", disk_format,

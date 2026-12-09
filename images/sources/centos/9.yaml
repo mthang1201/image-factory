@@ -7,8 +7,8 @@ cloud:
     sha256: 3fc6e3e9d4088aafac356719e981de3714ad1281a19825fe112b7f1a1239d355
 iso:
   amd64:
-    url: https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/CentOS-Stream-9-20261130.0-x86_64-boot.iso
-    sha256: a59d3e5f6c8ceb1fb077e7deb7b5daf1965d3981100ba47e9ab622a6bd36f8cc
+    url: https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/CentOS-Stream-9-20261208.0-x86_64-boot.iso
+    sha256: f137820dc32f1227c107d426ca26012d60b50ed46273a45e6638204face0986d
     installer: boot
   arm64:
     url: https://mirror.stream.centos.org/9-stream/BaseOS/aarch64/iso/CentOS-Stream-9-20261130.0-aarch64-boot.iso
@@ -36,3 +36,35 @@ build_images:
     url: https://cloud.centos.org/centos/9-stream/x86_64/images/CentOS-Stream-GenericCloud-9-20261124.0.x86_64.qcow2
     sha256: ff634dc597a8e19ac04eeca177701edf6e4b6d7caa95d56a741d67ca8be1d014
     download_bytes: 1277493248
+  centos-stream-9-amd64-iso:
+    title: CentOS Stream 9 Installer ISO
+    adapter: centos-stream-9
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/iso/CentOS-Stream-9-20261208.0-x86_64-boot.iso
+    sha256: f137820dc32f1227c107d426ca26012d60b50ed46273a45e6638204face0986d
+    preview: true
+    install_repository: https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/os/
+  centos-stream-9-arm64-disk:
+    title: CentOS Stream 9 Cloud Image
+    adapter: centos-stream-9
+    kind: disk
+    format: qcow2
+    architecture: arm64
+    firmware: uefi
+    url: https://cloud.centos.org/centos/9-stream/aarch64/images/CentOS-Stream-GenericCloud-9-20261130.0.aarch64.qcow2
+    sha256: 3fc6e3e9d4088aafac356719e981de3714ad1281a19825fe112b7f1a1239d355
+    preview: true
+  centos-stream-9-arm64-iso:
+    title: CentOS Stream 9 Installer ISO
+    adapter: centos-stream-9
+    kind: iso
+    format: iso
+    architecture: arm64
+    firmware: uefi
+    url: https://mirror.stream.centos.org/9-stream/BaseOS/aarch64/iso/CentOS-Stream-9-20261130.0-aarch64-boot.iso
+    sha256: 5fc4dde5a0013e8c9d7e6eec8b92601437f3374aad8adf36f6d8f4af3ff2594d
+    preview: true
+    install_repository: https://mirror.stream.centos.org/9-stream/BaseOS/aarch64/os/
