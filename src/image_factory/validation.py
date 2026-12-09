@@ -70,9 +70,10 @@ def boot(image, directory, disk_format, packages, firmware, *,
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
 
+    emulated = accelerator == "tcg"
     ssh = ["ssh", "-F", "/dev/null", "-i", str(key), "-p", str(port),
            "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
-           "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=accept-new",
+           "-o", f"ConnectTimeout={10 if emulated else 3}", "-o", "StrictHostKeyChecking=accept-new",
            "-o", f"UserKnownHostsFile={directory}/known_hosts", f"{username}@127.0.0.1"]
     bios = ["-bios", firmware] if firmware else []
     network_device = "virtio-net-pci,netdev=net0"
@@ -89,7 +90,7 @@ def boot(image, directory, disk_format, packages, firmware, *,
     else:
         binary, machine = "qemu-system-x86_64", "pc"
         drives = ["-boot", "c", "-drive", "file=overlay.qcow2,format=qcow2,if=virtio", "-cdrom", "seed.iso"]
-    cpu = "max" if accelerator == "tcg" else "host"
+    cpu = "max" if emulated else "host"
     vm = subprocess.Popen([
         binary, *bios, "-machine", f"{machine},accel={accelerator}", "-cpu", cpu,
         "-m", "1536", "-smp", "2", "-display", "none", "-monitor", "none",
@@ -99,17 +100,21 @@ def boot(image, directory, disk_format, packages, firmware, *,
         "-chardev", "null,id=agent", "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0"
     ], cwd=directory, stdin=subprocess.DEVNULL)
     try:
-        deadline = time.monotonic() + 300
+        boot_timeout = 600 if emulated else 300
+        deadline = time.monotonic() + boot_timeout
         while time.monotonic() < deadline:
             if vm.poll() is not None:
                 raise RuntimeError(f"QEMU exited during startup with status {vm.returncode}")
-            ready = subprocess.run(ssh + ["true"], stdin=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=10)
-            if ready.returncode == 0:
-                break
+            try:
+                ready = subprocess.run(ssh + ["true"], stdin=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=20 if emulated else 10)
+                if ready.returncode == 0:
+                    break
+            except subprocess.TimeoutExpired:
+                pass
             time.sleep(2)
         else:
-            raise TimeoutError("Fresh NoCloud SSH access timed out after 5 minutes")
+            raise TimeoutError(f"Fresh NoCloud SSH access timed out after {boot_timeout // 60} minutes")
         script = Path(__file__).with_name("guest-check.sh").read_text()
         key_material = public.split()[1]
         # SSH passes its remote command through the guest shell.
