@@ -305,8 +305,8 @@ class Setup:
 
     def edit_source(self):
         choices = [
-            CHOICE("Choose a build image", ("build-image", None),
-                   description="Show catalog images available to the build wizard."),
+            CHOICE("Image catalog", ("build-image", None),
+                   description="Choose a base image supported by the build wizard."),
             CHOICE("Browse image downloads", ("downloads", None),
                    description="Look up image URLs and checksums by distribution and architecture."),
             CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),

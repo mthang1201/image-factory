@@ -37,7 +37,7 @@ The build catalog stores direct HTTPS links, SHA-256 checksums, and download siz
 
 After confirming **Build image**, the terminal shows build stages, the amount of source data downloaded, Packer logs, and progress through the two fresh boot checks. Download percentages appear when the source's total size is recorded.
 
-Use **Starting image → Choose a build image** to see catalog images available to the interactive build. **Browse image downloads** shows the full list. Entries marked **Download only** show the URL and checksum for manual use, and entries marked **Windows recipe** open instructions for supplying VirtIO and Cloudbase-Init inputs.
+Use **Starting image → Image catalog** to choose a base image supported by the build wizard. **Browse image downloads** shows the full list. Entries marked **Download only** show the URL and checksum for manual use, and entries marked **Windows recipe** open instructions for supplying VirtIO and Cloudbase-Init inputs.
 
 To save an original ISO or cloud disk, choose **Download original image** in the main menu. Pick the distribution, release, file type, and architecture, then confirm the download. The file keeps its original name and is saved under `images/cache/<distribution>/<release>/<architecture>/`. Image Factory verifies the catalog checksum when available. The confirmation shows when an entry, such as some Windows Evaluation ISOs, has no recorded checksum.
 
