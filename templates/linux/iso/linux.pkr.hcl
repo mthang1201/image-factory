@@ -86,7 +86,7 @@ locals {
   arm        = var.architecture == "arm64"
   console    = local.arm ? "ttyAMA0" : "ttyS0"
   answer_url = "http://10.0.2.2:{{ .HTTPPort }}"
-  preseed    = "auto=true priority=critical netcfg/choose_interface=auto url=${local.answer_url}/preseed.cfg --- console=${local.console},115200n8"
+  preseed    = "auto=true priority=critical netcfg/choose_interface=auto ipv6.disable=1 url=${local.answer_url}/preseed.cfg --- console=${local.console},115200n8"
   auto = [
     "c<wait>",
     "linux /casper/vmlinuz autoinstall console=${local.console},115200n8 ---<enter><wait>",
@@ -150,6 +150,7 @@ source "qemu" "linux" {
         public_key         = trimspace(file("${var.work_dir}/build_key.pub"))
         install_repository = var.install_repository
         architecture       = var.architecture
+        dhcp_client        = var.guest_distro == "debian" && contains(["13", "14"], var.guest_release) ? "dhcpcd-base" : "isc-dhcp-client"
         mirror_host        = var.guest_distro == "debian" ? "deb.debian.org" : local.arm ? "ports.ubuntu.com" : "archive.ubuntu.com"
         mirror_path        = var.guest_distro == "debian" ? "/debian" : local.arm ? "/ubuntu-ports" : "/ubuntu"
     })
