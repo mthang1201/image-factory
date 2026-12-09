@@ -1,9 +1,10 @@
 """Execute the native Packer build and validate its result before release."""
 
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 import fcntl
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -18,7 +19,8 @@ import uuid
 import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
-from .config import ARTIFACT_DIR, DISK_SUFFIXES, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS, WINDOWS, check_url
+from .config import (ARTIFACT_DIR, DISK_SUFFIXES, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS,
+                     WINDOWS, check_url, download_releases)
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
@@ -164,34 +166,89 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
 
 def download(url, source, max_bytes, total_bytes, log, *, redirects=0, timeout=900):
     mib = 1024**2
+    headers = source.with_name(".download-headers")
 
     def progress(elapsed):
         try:
             received = source.stat().st_size
         except FileNotFoundError:
             received = 0
-        amount = f"{received / mib:.1f} MiB"
-        if total_bytes:
-            amount += f" / {total_bytes / mib:.1f} MiB ({received / total_bytes:.1%})"
-        return f"Downloading source image · {amount} received · {elapsed:.0f}s elapsed"
+        total = total_bytes
+        if total is None:
+            with suppress(FileNotFoundError):
+                response = re.split(r"(?m)^HTTP/", headers.read_text(errors="replace"))[-1]
+                length = re.search(r"(?im)^Content-Length:[ \t]*([0-9]+)[ \t]*$", response)
+                if length and re.match(r"\S+ 200\b", response):
+                    total = int(length[1])
+        speed = received / elapsed
+        details = f"{received / mib:.1f} MiB received"
+        if total:
+            details = f"{received / mib:.1f} / {total / mib:.1f} MiB ({min(received / total, 1):.1%})"
+        details += f" · {speed / mib:.1f} MiB/s"
+        if total and speed:
+            details += f" · ETA {max(total - received, 0) / speed:.0f}s"
+        return f"Downloading source image · {details} · {elapsed:.0f}s elapsed"
 
-    with heartbeat("Downloading source image", progress, interval=3):
-        stream(["curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
-                "--proto-redir", "=https", "--location", "--max-redirs", str(redirects),
-                "--connect-timeout", "15", "--max-time", str(timeout),
-                "--max-filesize", str(max_bytes), "--output", str(source), "--", url], log)
+    try:
+        with heartbeat("Downloading source image", progress, interval=1):
+            stream(["curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
+                    "--proto-redir", "=https", "--location", "--max-redirs", str(redirects),
+                    "--connect-timeout", "15", "--max-time", str(timeout), "--dump-header", str(headers),
+                    "--max-filesize", str(max_bytes), "--output", str(source), "--", url], log)
+    finally:
+        headers.unlink(missing_ok=True)
     report(f"Download complete · {source.stat().st_size / mib:.1f} MiB")
+
+
+@contextmanager
+def source_cache_lock(root, digest):
+    path = directory(root / "images/cache/.locks") / digest
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            report("Waiting for another download of this base image")
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def named_cache_path(root, distribution, version, architecture, image):
+    filename = PurePosixPath(image.url.path or "").name
+    return root / "images/cache" / distribution / version / architecture / filename
+
+
+def cached_source(path, digest, max_bytes):
+    return (path.is_file() and path.resolve() == path and 0 < path.stat().st_size <= max_bytes
+            and sha256(path) == digest)
+
+
+def catalog_cache_paths(root, kind, digest):
+    for path, release in download_releases(root):
+        entries = release.iso if kind == "iso" else release.cloud
+        for architecture, image in entries.items():
+            if image.sha256 == digest:
+                yield named_cache_path(root, path.parent.name, path.stem, architecture, image)
+
+
+def check_optical_media(source):
+    with source.open("rb") as media:
+        media.seek(16 * 2048)
+        descriptors = media.read(32 * 2048)
+    identifiers = {descriptors[offset + 1:offset + 6] for offset in range(0, len(descriptors), 2048)}
+    if b"CD001" not in identifiers and not (
+        b"BEA01" in identifiers and identifiers.intersection({b"NSR02", b"NSR03"})
+    ):
+        raise ValueError("Installation media must be an ISO 9660 or UDF optical image")
 
 
 def download_original(root, distribution, version, architecture, image, total_bytes=None):
     url = str(image.url)
     check_url(url, {image.url.host})
-    filename = PurePosixPath(image.url.path or "").name
-    suffix = Path(filename).suffix.lower()
+    destination = named_cache_path(root, distribution, version, architecture, image)
+    suffix = destination.suffix.lower()
     if suffix not in (*DISK_SUFFIXES, ".iso"):
         raise ValueError("The catalog URL must name an ISO or disk image")
-    cache = directory(root / "images/cache" / distribution / version / architecture)
-    destination = cache / filename
+    cache = directory(destination.parent)
     checksums = {name: digest for name in ("sha256", "sha512")
                  if (digest := getattr(image, name, None))}
 
@@ -202,13 +259,26 @@ def download_original(root, distribution, version, architecture, image, total_by
                     return False
         return True
 
-    with cancellation(), tempfile.TemporaryDirectory(dir=cache) as temporary:
+    digest = checksums.get("sha256") or checksums.get("sha512")
+    guard = source_cache_lock(root, digest) if digest else nullcontext()
+    with cancellation(), guard, tempfile.TemporaryDirectory(dir=cache) as temporary:
+        report("Checking the base image cache")
         if checksums and destination.is_file() and not destination.is_symlink() and matches(destination):
+            report("Using verified cached source image")
             return destination
-        source = Path(temporary) / filename
+        source = Path(temporary) / destination.name
         available = shutil.disk_usage(cache).free
         if available == 0 or (total_bytes and total_bytes > available):
             raise ValueError("Not enough free space to download this image")
+        build_suffix = ".iso" if suffix == ".iso" else ".img"
+        cached = root / "images/cache" / f"{image.sha256}{build_suffix}"
+        if image.sha256 and cached_source(cached, image.sha256, available):
+            report("Using verified cached source image")
+            shutil.copyfile(cached, source)
+            if not matches(source):
+                raise ValueError("Cached source checksum mismatch")
+            source.replace(destination)
+            return destination
         download(url, source, available, total_bytes, None, redirects=5 if checksums else 0, timeout=3600)
         if source.stat().st_size == 0:
             raise ValueError("The download is empty")
@@ -217,10 +287,7 @@ def download_original(root, distribution, version, architecture, image, total_by
             if not matches(source):
                 raise ValueError("Source checksum mismatch. Check the catalog URL and digest.")
         else:
-            with source.open("rb") as stream:
-                stream.seek(16 * 2048 + 1)
-                if stream.read(5) != b"CD001":
-                    raise ValueError("The server did not return an ISO image")
+            check_optical_media(source)
         source.replace(destination)
     return destination
 
@@ -246,19 +313,22 @@ def acquire(root, plan, scratch, log):
         subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
                        check=True)
     else:
-        cached = directory(root / "images" / "cache") / f"{expected}{suffix}"
-        if (cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= max_bytes
-                and sha256(cached) == expected):
-            report("Using verified cached source image")
-            shutil.copyfile(cached, source)
-        else:
-            download(plan.source["url"], source, max_bytes, plan.source.get("download_bytes"), log)
-            report("Checking the downloaded image against its SHA-256 checksum")
-            if sha256(source) != expected:
-                raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
-            # scratch and cache share the project filesystem.
-            source.replace(cached)
-            shutil.copyfile(cached, source)
+        cached = root / "images/cache" / f"{expected}{suffix}"
+        with source_cache_lock(root, expected):
+            report("Checking the base image cache")
+            candidates = chain((cached,), catalog_cache_paths(root, plan.source["kind"], expected))
+            base = next((path for path in candidates if cached_source(path, expected, max_bytes)), None)
+            if base is None:
+                download(plan.source["url"], source, max_bytes, plan.source.get("download_bytes"), log)
+                report("Checking the downloaded image against its SHA-256 checksum")
+                if sha256(source) != expected:
+                    raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
+                source.replace(cached)
+                base = cached
+            else:
+                report("Using verified cached source image")
+            report("Copying base image into the build workspace")
+            shutil.copyfile(base, source)
     if source.is_symlink():
         raise ValueError("Source changed to a symlink during acquisition")
     report("Checking the staged source image")
@@ -266,14 +336,7 @@ def acquire(root, plan, scratch, log):
     if expected and digest != expected:
         raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
     if plan.source["kind"] == "iso":
-        with source.open("rb") as media:
-            media.seek(16 * 2048)
-            descriptors = media.read(32 * 2048)
-            identifiers = {descriptors[offset + 1:offset + 6] for offset in range(0, len(descriptors), 2048)}
-            if b"CD001" not in identifiers and not (
-                b"BEA01" in identifiers and identifiers.intersection({b"NSR02", b"NSR03"})
-            ):
-                raise ValueError("Installation media must be an ISO 9660 or UDF optical image")
+        check_optical_media(source)
         plan.source.update(format="iso", sha256=digest)
         return source, original
     expected_format = plan.source.get("format")

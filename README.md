@@ -41,6 +41,8 @@ Use **Starting image → Choose a build image** to see catalog images available 
 
 To save an original ISO or cloud disk, choose **Download original image** in the main menu. Pick the distribution, release, file type, and architecture, then confirm the download. The file keeps its original name and is saved under `images/cache/<distribution>/<release>/<architecture>/`. Image Factory verifies the catalog checksum when available. The confirmation shows when an entry, such as some Windows Evaluation ISOs, has no recorded checksum.
 
+Downloads show the amount received and transfer speed, plus the percentage and estimated time remaining when the size is known. Builds and standalone downloads in the same workspace can reuse a cached base image with the matching SHA-256. Each build customizes a private working copy of the source, then saves the finished image under `images/artifacts/`.
+
 Set **Image name and format → Disk format** or the recipe's `output.format` to `qcow2`, `raw`, `img`, `vdi`, or `vmdk`. IMG saves RAW data with an `.img` extension. Use VDI as an existing VirtualBox hard disk or the single-file VMDK as an existing VMware Workstation or Fusion hard disk. Keep the build's x86-64 guest and BIOS boot mode when configuring the VM. ESXi can require a disk import. Image Factory verifies exported disks with QEMU/KVM. Use ISO for installation media in the recipe's `source`.
 
 Image Factory reads `images/sources/<distribution>/<release>.yaml` at runtime. Add approved recipe sources under `build_images` in a release file. The `iso` and `cloud` sections supply the manual download list. Approved HTTPS hosts and guides live in `images/settings.yaml`. Verified remote build media are cached under `images/cache/<sha256>.iso` or `images/cache/<sha256>.img`.
