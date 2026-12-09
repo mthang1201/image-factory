@@ -34,21 +34,26 @@ def doctor(architecture="amd64"):
         raise ValueError("Choose amd64 or arm64")
     arm = architecture == "arm64"
     host_arch = "aarch64" if arm else "x86_64"
+    hardware_arch = platform.machine()
+    allowed_hosts = {host_arch, "x86_64"} if arm else {host_arch}
+    accelerator = "kvm" if hardware_arch == host_arch else "tcg"
     qemu = f"qemu-system-{host_arch}"
     commands = ("packer", qemu, "qemu-img", "genisoimage", "ssh", "ssh-keygen", "curl")
-    if platform.system() != "Linux" or platform.machine() != host_arch:
-        raise ValueError(f"{architecture} builds require a Linux {host_arch} host with KVM.")
+    if platform.system() != "Linux" or hardware_arch not in allowed_hosts:
+        requirement = "Linux AArch64 or x86_64" if arm else "Linux x86_64 with KVM"
+        raise ValueError(f"{architecture} builds require {requirement}.")
     if os.geteuid() == 0:
         raise ValueError("Run as the dedicated non-root build account")
     missing = [tool for tool in commands if not shutil.which(tool)]
     if missing:
         raise ValueError(f"Install the missing tools: {', '.join(missing)}")
-    try:
-        with open("/dev/kvm", "r+b", buffering=0) as device:
-            if fcntl.ioctl(device, 0xAE00) != 12:
-                raise ValueError("Unsupported KVM API")
-    except OSError as error:
-        raise ValueError(f"KVM unavailable: {error}") from error
+    if accelerator == "kvm":
+        try:
+            with open("/dev/kvm", "r+b", buffering=0) as device:
+                if fcntl.ioctl(device, 0xAE00) != 12:
+                    raise ValueError("Unsupported KVM API")
+        except OSError as error:
+            raise ValueError(f"KVM unavailable: {error}") from error
     tools = {tool: subprocess.check_output(
         [tool, "version" if tool == "packer" else "--version"], text=True,
         env={**os.environ, "CHECKPOINT_DISABLE": "1"}
@@ -58,7 +63,7 @@ def doctor(architecture="amd64"):
     tools["packer-plugin-qemu"] = "1.1.8"
     settings = "IMAGE_FACTORY_ARM_FIRMWARE" if arm else "IMAGE_FACTORY_SEABIOS"
     firmware_name = "AArch64 UEFI" if arm else "SeaBIOS"
-    candidates = (Path("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd"),) if arm else (
+    candidates = (Path.home() / "firmware/QEMU_EFI.fd", Path("/usr/share/qemu-efi-aarch64/QEMU_EFI.fd")) if arm else (
         Path.home() / "firmware/bios-256k.bin", Path("/usr/share/seabios/bios-256k.bin"),
     )
     firmware = next((path for path in candidates if path.is_file()), None)
@@ -73,7 +78,7 @@ def doctor(architecture="amd64"):
         "path": str(firmware.resolve()), "sha256": sha256(firmware),
         "version": version.group().decode() if version else f"{firmware_name} (see binary digest)",
     }
-    return {"hostname": platform.node(), "tools": tools}
+    return {"hostname": platform.node(), "tools": tools, "accelerator": accelerator}
 
 
 def resources(path, cpus, memory_mb, disk_gib, *, required_disk_bytes=None):
@@ -138,7 +143,7 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
                     log.flush()
                 if inventory is not None:
                     package = re.fullmatch(
-                        r"==> qemu\.(?:linux|noble|windows): IMAGE_FACTORY_PACKAGE ([a-zA-Z0-9+._:\-]+) ([a-zA-Z0-9.+:~\-]+)",
+                        r"==> qemu\.(?:linux|noble|windows): IMAGE_FACTORY_PACKAGE ([a-zA-Z0-9+._:\-]+) ([a-zA-Z0-9.+_:~\-]+)",
                         line.strip(),
                     )
                     if package:
@@ -439,7 +444,8 @@ def export_disk(image, disk_format, size, log, *, reserve=GIB):
 
 
 def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmware,
-                    boot_test=True, expected_digest=None, windows=None, adapter=None, architecture="amd64"):
+                    boot_test=True, expected_digest=None, windows=None, adapter=None, architecture="amd64",
+                    accelerator="kvm"):
     options = {}
     if windows is not None:
         check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE)
@@ -452,7 +458,8 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
     elif adapter:
         distro, release = adapter.rsplit("-", 1)
         options["boot_guest"] = partial(boot, distro=RPM_DISTROS.get(adapter, distro), release=release,
-                                        rpm_distro=RPM_DISTROS.get(adapter), architecture=architecture)
+                                        rpm_distro=RPM_DISTROS.get(adapter), architecture=architecture,
+                                        accelerator=accelerator)
     return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
                     firmware=firmware, expected_digest=expected_digest,
                     packages=[f"{key}={value}" for key, value in installed.items()], **options)
@@ -462,6 +469,9 @@ def run_build(root, plan):
     report("Checking the build host")
     architecture = plan.source.get("architecture", "amd64")
     host = doctor(architecture) if architecture == "arm64" else doctor()
+    accelerator = host.get("accelerator", "kvm")
+    if accelerator == "tcg":
+        report("Using QEMU software emulation for arm64")
     recipe = plan.recipe
     disk_format = recipe.output.disk_format
     disk_size = recipe.build.disk_size_gib * GIB
@@ -508,6 +518,7 @@ def run_build(root, plan):
                         "guest_distro": RPM_DISTROS.get(recipe.adapter, distro),
                         "guest_release": release,
                         "architecture": architecture,
+                        "accelerator": accelerator,
                     }
                     if plan.source["kind"] == "iso":
                         guest_vars.update(installer=linux_installer(recipe.adapter),
@@ -547,6 +558,7 @@ def run_build(root, plan):
                 root, image, disk_format, disk_size,
                 boot_test=recipe.validation.boot_test, installed=inventory,
                 scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter, architecture=architecture,
+                accelerator=accelerator,
             )
             template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
             template_base = template.parent

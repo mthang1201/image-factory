@@ -38,6 +38,11 @@ variable "package_manager" {
   default = "apt"
 }
 
+variable "accelerator" {
+  type    = string
+  default = "kvm"
+}
+
 variable "architecture" {
   type    = string
   default = "amd64"
@@ -83,12 +88,12 @@ source "qemu" "linux" {
   output_directory = "${var.work_dir}/disk"
   vm_name          = "image.${var.output_format}"
 
-  accelerator      = "kvm"
+  accelerator      = var.accelerator
   qemu_binary      = var.architecture == "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64"
   machine_type     = var.architecture == "arm64" ? "virt" : "pc"
   cdrom_interface  = var.architecture == "arm64" ? "virtio-scsi" : ""
   firmware         = var.architecture == "arm64" ? "" : var.firmware
-  cpu_model        = "host"
+  cpu_model        = var.accelerator == "tcg" ? "max" : "host"
   cpus             = var.cpus
   memory           = var.memory_mb
   disk_interface   = "virtio"
@@ -97,7 +102,13 @@ source "qemu" "linux" {
   vnc_bind_address = "127.0.0.1"
   qemuargs = concat([
     ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"]
-  ], var.architecture == "arm64" ? [["-bios", var.firmware]] : [])
+    ], var.architecture == "arm64" ? [
+    ["-bios", var.firmware],
+    ["-serial", "file:${var.work_dir}/guest-console.log"],
+    ["-device", "virtio-net-pci,netdev=user.0,romfile="],
+    ["-device", "virtio-scsi-pci,id=scsi0"],
+    ["-device", "scsi-cd,bus=scsi0.0,drive=cdrom0"],
+  ] : [])
 
   cd_label = "CIDATA"
   cd_content = {

@@ -44,7 +44,7 @@ def check_disk(info, expected_format=None, expected_size=None):
 
 
 def boot(image, directory, disk_format, packages, firmware, *,
-         rpm_distro=None, distro="ubuntu", release="", architecture="amd64"):
+         rpm_distro=None, distro="ubuntu", release="", architecture="amd64", accelerator="kvm"):
     instance = f"iid-test-{uuid.uuid4()}"
     key = directory / "key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
@@ -75,8 +75,10 @@ def boot(image, directory, disk_format, packages, firmware, *,
            "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=accept-new",
            "-o", f"UserKnownHostsFile={directory}/known_hosts", f"{username}@127.0.0.1"]
     bios = ["-bios", firmware] if firmware else []
+    network_device = "virtio-net-pci,netdev=net0"
     if architecture == "arm64":
         binary, machine = "qemu-system-aarch64", "virt"
+        network_device += ",romfile="
         drives = [
             "-drive", "file=overlay.qcow2,format=qcow2,if=none,id=os",
             "-device", "virtio-blk-pci,drive=os,bootindex=0",
@@ -87,12 +89,13 @@ def boot(image, directory, disk_format, packages, firmware, *,
     else:
         binary, machine = "qemu-system-x86_64", "pc"
         drives = ["-boot", "c", "-drive", "file=overlay.qcow2,format=qcow2,if=virtio", "-cdrom", "seed.iso"]
+    cpu = "max" if accelerator == "tcg" else "host"
     vm = subprocess.Popen([
-        binary, *bios, "-machine", f"{machine},accel=kvm", "-cpu", "host",
+        binary, *bios, "-machine", f"{machine},accel={accelerator}", "-cpu", cpu,
         "-m", "1536", "-smp", "2", "-display", "none", "-monitor", "none",
         "-serial", "none", "-no-reboot", *drives,
         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22",
-        "-device", "virtio-net-pci,netdev=net0", "-device", "virtio-serial-pci",
+        "-device", network_device, "-device", "virtio-serial-pci",
         "-chardev", "null,id=agent", "-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0"
     ], cwd=directory, stdin=subprocess.DEVNULL)
     try:

@@ -195,7 +195,7 @@ def rebuild(file: Path):
 @app.command()
 @command
 def validate(output: Path):
-    """Verify a completed output and repeat two fresh KVM boots."""
+    """Verify a completed output and repeat two fresh QEMU boots."""
     project = root(output)
     manifest, image = released_image(output_path(project, output))
     artifact = manifest["artifact"]
@@ -211,5 +211,5 @@ def validate(output: Path):
             project, image, artifact["format"], artifact["virtual_size"],
             installed=manifest["installed_packages"], expected_digest=artifact["sha256"],
             scratch=project / "work", firmware=host["tools"]["firmware"]["path"], windows=windows,
-            adapter=manifest["source"]["adapter"], architecture=architecture,
+            adapter=manifest["source"]["adapter"], architecture=architecture, accelerator=host["accelerator"],
         ))

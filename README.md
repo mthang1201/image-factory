@@ -17,7 +17,7 @@ image-factory doctor
 
 The CLI finds the project by looking for `images/settings.yaml` in the current directory and its parents, then beside the recipe and its parents, then beside the virtual environment. Set `IMAGE_FACTORY_ROOT` to an absolute path to select a checkout explicitly. Builds in the same checkout share a lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
 
-For arm64 previews, use a Linux AArch64 worker with KVM, `qemu-system-aarch64`, and AArch64 UEFI firmware. Run `image-factory doctor --architecture arm64`. If needed, set `IMAGE_FACTORY_ARM_FIRMWARE` to the AArch64 UEFI binary. The build uses the architecture of the selected catalog source. For a local file or direct URL, set `architecture: arm64` in the recipe.
+For arm64 previews, install `qemu-system-aarch64` and AArch64 UEFI firmware. An ISO build also uses QEMU's RAM framebuffer ROM (`vgabios-ramfb.bin`, packaged in `seabios` on Ubuntu). Run `image-factory doctor --architecture arm64`. Linux AArch64 workers use KVM. Linux x86-64 workers can use QEMU software emulation, which takes longer. If needed, set `IMAGE_FACTORY_ARM_FIRMWARE` to the AArch64 UEFI binary. The build uses the architecture of the selected catalog source. For a local file or direct URL, set `architecture: arm64` in the recipe.
 
 ## Build an image
 

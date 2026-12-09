@@ -10,7 +10,7 @@ d-i mirror/http/proxy string
 d-i passwd/root-login boolean false
 d-i passwd/user-fullname string Image Factory
 d-i passwd/username string factory-build
-d-i passwd/user-password-crypted password !
+d-i passwd/user-password-crypted password *
 d-i clock-setup/utc boolean true
 d-i time/zone string UTC
 d-i partman-auto/disk string /dev/vda
@@ -30,7 +30,8 @@ d-i grub-installer/only_debian boolean true
 d-i grub-installer/force-efi-extra-removable boolean true
 d-i grub-installer/bootdev string /dev/vda
 d-i preseed/late_command string \
-    in-target install -d -m 0700 -o factory-build -g factory-build /home/factory-build/.ssh; \
-    in-target install -d /var/lib/cloud/seed/nocloud; \
-    in-target sh -c "echo '${public_key}' > /home/factory-build/.ssh/authorized_keys; chown factory-build:factory-build /home/factory-build/.ssh/authorized_keys; chmod 0600 /home/factory-build/.ssh/authorized_keys; echo 'factory-build ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/91-image-factory; chmod 0440 /etc/sudoers.d/91-image-factory; printf '%s\n' 'instance-id: iid-build-install' 'local-hostname: factory-build' > /var/lib/cloud/seed/nocloud/meta-data; printf '%s\n' '#cloud-config' '{}' > /var/lib/cloud/seed/nocloud/user-data"
+    in-target install -d -m 0700 -o factory-build -g factory-build /home/factory-build/.ssh && \
+    in-target install -d /var/lib/cloud/seed/nocloud && \
+    in-target sh -ec "echo '${public_key}' > /home/factory-build/.ssh/authorized_keys; chown factory-build:factory-build /home/factory-build/.ssh/authorized_keys; chmod 0600 /home/factory-build/.ssh/authorized_keys; echo 'factory-build ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/91-image-factory; chmod 0440 /etc/sudoers.d/91-image-factory; printf '%s\n' 'instance-id: iid-build-install' 'local-hostname: factory-build' > /var/lib/cloud/seed/nocloud/meta-data; printf '%s\n' '#cloud-config' '{}' > /var/lib/cloud/seed/nocloud/user-data; sed -i '1i PasswordAuthentication no\nChallengeResponseAuthentication no\nPermitRootLogin no' /etc/ssh/sshd_config; systemctl enable ssh.service" && \
+    echo 'Image Factory SSH setup completed' > /dev/console
 d-i finish-install/reboot_in_progress note

@@ -32,6 +32,11 @@ variable "firmware" {
   default = ""
 }
 
+variable "accelerator" {
+  type    = string
+  default = "kvm"
+}
+
 variable "architecture" {
   type    = string
   default = "amd64"
@@ -81,7 +86,7 @@ locals {
   arm        = var.architecture == "arm64"
   console    = local.arm ? "ttyAMA0" : "ttyS0"
   answer_url = "http://10.0.2.2:{{ .HTTPPort }}"
-  preseed    = "auto=true priority=critical netcfg/choose_interface=auto url=${local.answer_url}/preseed.cfg console=${local.console},115200n8 ---"
+  preseed    = "auto=true priority=critical netcfg/choose_interface=auto url=${local.answer_url}/preseed.cfg --- console=${local.console},115200n8"
   auto = [
     "c<wait>",
     "linux /casper/vmlinuz autoinstall console=${local.console},115200n8 ---<enter><wait>",
@@ -122,20 +127,19 @@ source "qemu" "linux" {
   output_directory = "${var.work_dir}/disk"
   vm_name          = "image.${var.output_format}"
 
-  accelerator      = "kvm"
+  accelerator      = var.accelerator
   qemu_binary      = var.architecture == "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64"
   machine_type     = var.architecture == "arm64" ? "virt" : "pc"
   cdrom_interface  = var.architecture == "arm64" ? "virtio-scsi" : ""
   firmware         = var.architecture == "arm64" ? "" : var.firmware
-  cpu_model        = "host"
+  cpu_model        = var.accelerator == "tcg" ? "max" : "host"
   cpus             = var.cpus
   memory           = var.memory_mb
   disk_interface   = "virtio"
   net_device       = "virtio-net"
   headless         = true
   vnc_bind_address = "127.0.0.1"
-  boot_wait        = "8s"
-  vga              = local.arm ? "virtio" : ""
+  boot_wait        = local.arm ? "25s" : "8s"
   boot_command = split("|", var.installer == "autoinstall" ? join("|", local.auto) : (
     local.arm ? join("|", local.arm_grub[var.installer]) : join("|", local.bios[var.installer])
   ))
@@ -153,7 +157,17 @@ source "qemu" "linux" {
   qemuargs = concat([
     ["-serial", "file:${var.work_dir}/installer.log"],
     ["-netdev", "user,id=user.0,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:22"]
-  ], var.architecture == "arm64" ? [["-bios", var.firmware]] : [])
+    ], local.arm ? concat([
+      ["-bios", var.firmware],
+      ["-device", "virtio-net-pci,netdev=user.0,romfile="],
+      ["-device", "ramfb"],
+      ["-device", "qemu-xhci,id=xhci"],
+      ["-device", "usb-kbd,bus=xhci.0"],
+      ["-device", "virtio-scsi-pci,id=scsi0"],
+      ["-device", "scsi-cd,bus=scsi0.0,drive=cdrom0"],
+      ], var.installer == "autoinstall" ? [
+      ["-device", "scsi-cd,bus=scsi0.0,drive=cdrom1"],
+  ] : []) : [])
 
   cd_label = "CIDATA"
   cd_content = var.installer == "autoinstall" ? {
