@@ -12,6 +12,7 @@ import time
 import uuid
 
 from .config import DISK_FORMATS
+from .progress import heartbeat, report
 
 
 def sha256(path):
@@ -122,6 +123,7 @@ def stop_vm(vm):
 
 def validate(image, disk_format, size, *, boot_test=True, packages=(), expected_digest=None,
              scratch=None, firmware=None, boot_guest=None, identity_fields=("machine_id", "host_key")):
+    report("Checking the output disk and SHA-256 checksum")
     check_disk(disk_info(image), disk_format, size)
     if disk_format in {"qcow2", "vdi", "vmdk"}:
         subprocess.run(["qemu-img", "check", "-q", "-f", disk_format, image], check=True)
@@ -132,9 +134,12 @@ def validate(image, disk_format, size, *, boot_test=True, packages=(), expected_
         return {"status": "unvalidated", "reason": "Boot test disabled by recipe",
                 "sha256": original}
     clones = []
-    for _ in range(2):
-        with tempfile.TemporaryDirectory(dir=scratch or image.parent) as directory:
-            clones.append((boot_guest or boot)(image, Path(directory), disk_format, packages, firmware))
+    for number in (1, 2):
+        with heartbeat(f"Starting fresh boot {number}/2",
+                       lambda elapsed: f"Waiting for fresh boot {number}/2 · {elapsed:.0f}s elapsed"):
+            with tempfile.TemporaryDirectory(dir=scratch or image.parent) as directory:
+                clones.append((boot_guest or boot)(image, Path(directory), disk_format, packages, firmware))
+        report(f"Fresh boot {number}/2 passed")
     for field in identity_fields:
         if clones[0][field] == clones[1][field]:
             raise ValueError(f"Clones share the same {field}")

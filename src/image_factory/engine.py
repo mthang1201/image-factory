@@ -18,6 +18,7 @@ import yaml
 
 from .artifacts import directory, lock, released_image, timestamp, write_json
 from .config import DISK_SUFFIXES, LocalSource, Resolution, RPM_DISTROS, WINDOWS
+from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
 
@@ -157,6 +158,26 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
             raise RuntimeError(f"{args[0]} {args[1]} failed with exit status {status}. See build.log.")
 
 
+def download(url, source, max_bytes, total_bytes, log):
+    mib = 1024**2
+
+    def progress(elapsed):
+        try:
+            received = source.stat().st_size
+        except FileNotFoundError:
+            received = 0
+        amount = f"{received / mib:.1f} MiB"
+        if total_bytes:
+            amount += f" / {total_bytes / mib:.1f} MiB ({received / total_bytes:.1%})"
+        return f"Downloading source image · {amount} received · {elapsed:.0f}s elapsed"
+
+    with heartbeat("Downloading source image", progress, interval=3):
+        stream(["curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
+                "--location", "--max-redirs", "0", "--connect-timeout", "15", "--max-time", "900",
+                "--max-filesize", str(max_bytes), "--output", str(source), "--", url], log)
+    report(f"Download complete · {source.stat().st_size / mib:.1f} MiB")
+
+
 def acquire(root, plan, scratch, log):
     suffix = ".iso" if plan.source["kind"] == "iso" else ".img"
     source = scratch / f"source{suffix}"
@@ -174,18 +195,18 @@ def acquire(root, plan, scratch, log):
             expected = recorded
         if original.stat().st_size > max_bytes:
             raise ValueError("Source file exceeds the selected disk size budget")
+        report("Copying local source image into the build workspace")
         subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
                        check=True)
     else:
         cached = directory(root / "catalog" / "cache") / f"{expected}{suffix}"
         if (cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= max_bytes
                 and sha256(cached) == expected):
+            report("Using verified cached source image")
             shutil.copyfile(cached, source)
         else:
-            url = plan.source["url"]
-            stream(["curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
-                    "--location", "--max-redirs", "0", "--connect-timeout", "15", "--max-time", "900", "--max-filesize", str(max_bytes), "--output", str(source),
-                    "--", url], log)
+            download(plan.source["url"], source, max_bytes, plan.source.get("download_bytes"), log)
+            report("Checking the downloaded image against its SHA-256 checksum")
             if sha256(source) != expected:
                 raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
             # scratch and cache share the project filesystem.
@@ -193,6 +214,7 @@ def acquire(root, plan, scratch, log):
             shutil.copyfile(cached, source)
     if source.is_symlink():
         raise ValueError("Source changed to a symlink during acquisition")
+    report("Checking the staged source image")
     digest = sha256(source)
     if expected and digest != expected:
         raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
@@ -317,6 +339,7 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
 
 
 def run_build(root, plan):
+    report("Checking the build host")
     host = doctor()
     recipe = plan.recipe
     disk_format = recipe.output.disk_format
@@ -350,7 +373,9 @@ def run_build(root, plan):
             with tempfile.TemporaryDirectory(dir=work) as temporary, (work / "build.log").open("w") as log:
                 scratch = Path(temporary)
                 update("building")
+                report(f"Preparing build for {recipe.name} {recipe.version}")
                 source, original = acquire(root, plan, scratch, log)
+                report("Preparing guest configuration and packages")
                 if windows:
                     guest_vars = prepare_windows(root, template, scratch, plan)
                 else:
@@ -370,7 +395,9 @@ def run_build(root, plan):
                     recipe.model_dump(exclude_none=True, mode="json"), sort_keys=False))
                 inventory = {}
                 try:
-                    image = packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware)
+                    with heartbeat("Starting Packer · build logs follow",
+                                   lambda elapsed: f"Packer is running · {elapsed:.0f}s elapsed", interval=30):
+                        image = packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware)
                 finally:
                     for file in ("build_key", "build_key.pub"):
                         (work / file).unlink(missing_ok=True)
@@ -378,6 +405,7 @@ def run_build(root, plan):
                     raise ValueError("Original local source changed during the build")
             if disk_format in {"vdi", "vmdk"}:
                 update("converting")
+                report(f"Exporting and comparing {disk_format.upper()} disk")
                 with (work / "build.log").open("a") as log:
                     reserve = WINDOWS_DISK_RESERVE if windows else GIB
                     image = export_disk(image, disk_format, disk_size, log, reserve=reserve)
@@ -412,6 +440,7 @@ def run_build(root, plan):
             })
             write_json(work / "validation.json", result)
             (work / "checksum.sha256").write_text(f"{result['sha256']}  {image.name}\n")
+            report("Saving the image and build records")
             update("succeeded" if result["status"] == "passed" else "unvalidated")
             destination = output / build_id
             work.rename(destination)

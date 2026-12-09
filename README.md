@@ -35,6 +35,8 @@ Start with the [Ubuntu recipe example](examples/ubuntu-developer.yaml) for a fil
 
 The build catalog stores direct HTTPS links, SHA-256 checksums, and download sizes. Opening the menu, choosing entries, and running `image-factory plan` require no downloads. When you start a build, Image Factory downloads the selected remote image, verifies its checksum, and caches it for reuse. The guest's package manager fetches the selected packages and their dependencies.
 
+After confirming **Build image**, the terminal shows build stages, the amount of source data downloaded, Packer logs, and progress through the two fresh boot checks. Download percentages appear when the source's total size is recorded.
+
 Use **Starting image → Choose a build image** to see catalog images available to the interactive build. **Browse image downloads** shows the full list. Entries marked **Download only** show the URL and checksum for manual use, and entries marked **Windows recipe** open instructions for supplying VirtIO and Cloudbase-Init inputs.
 
 Set **Image name and format → Disk format** or the recipe's `output.format` to `qcow2`, `raw`, `img`, `vdi`, or `vmdk`. IMG saves RAW data with an `.img` extension. Use VDI as an existing VirtualBox hard disk or the single-file VMDK as an existing VMware Workstation or Fusion hard disk. Keep the build's x86-64 guest and BIOS boot mode when configuring the VM. ESXi can require a disk import. Image Factory verifies exported disks with QEMU/KVM. Use ISO for installation media in the recipe's `source`.
