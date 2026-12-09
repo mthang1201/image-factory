@@ -467,12 +467,22 @@ class Setup:
                 for key, label, hint, low, high in fields]
 
     def review(self):
-        source = self.selected_source()
-        if source is None:
-            self.show_notice("No starting image is set. Use Starting image → Choose a build image.")
-            return None
         while True:
-            plan = self.review_plan(source)
+            source = self.selected_source()
+            if source is None:
+                action = self.prompt(select("Review and build\nNo starting image is set.", [
+                    CHOICE("Choose a starting image", "source"),
+                    CHOICE("Back to setup", BACK),
+                ], default=BACK, back=False))
+                if action is BACK:
+                    return None
+                self.edit_source()
+                continue
+            try:
+                plan = self.review_plan(source)
+            except (ValueError, OSError) as error:
+                self.prompt(select(f"Review and build\n{error}", [CHOICE("Back to setup", BACK)], back=False))
+                return None
             action = self.review_action(plan)
             if action == "advanced":
                 self.resources = edit(self.resources, self.resource_steps, self.prompt)
@@ -505,8 +515,7 @@ class Setup:
             "Boot validation": "Required",
         }
         summary = "\n".join(f"  {label:<16}  {value}" for label, value in rows.items())
-        self.show_notice(f"Review your image\n{summary}")
-        return self.prompt(select("Ready to build?", [
+        return self.prompt(select(f"Review your image\n{summary}\n\nReady to build?", [
             CHOICE("Back to setup", BACK),
             CHOICE("Build image", "build", description="Fetch the selected source and install the chosen packages."),
             CHOICE("Advanced build settings", "advanced", description="Change build CPU, RAM, or output disk capacity."),
@@ -542,10 +551,7 @@ def run_setup(setup):
         elif selected == "software":
             setup.edit_software()
         elif selected == "review":
-            try:
-                if (plan := setup.review()) is not None:
-                    return plan
-            except (ValueError, OSError) as error:
-                setup.show_notice(str(error), error=True)
+            if (plan := setup.review()) is not None:
+                return plan
         else:
             setup.output = edit(setup.output, setup.output_steps, setup.prompt)
