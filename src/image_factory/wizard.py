@@ -1,6 +1,7 @@
 """Interactive Linux build setup."""
 
 from pathlib import PurePosixPath
+import subprocess
 
 from prompt_toolkit.application import get_app_session
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
@@ -16,6 +17,7 @@ from .config import (
     catalog, check_url, download_releases, input_path, presets, resolve,
 )
 from .discovery import discover, local_images, previous_images
+from .engine import download_original
 from .saved_software import SavedSoftware, load_preset, preset_names, save_preset
 
 
@@ -210,7 +212,7 @@ class Setup:
             except (ValueError, OSError, yaml.YAMLError) as error:
                 self.show_notice(str(error), error=True)
 
-    def browse_downloads(self, *, build_only=False):
+    def browse_downloads(self, *, build_only=False, original=False):
         build_sources = {(entry.kind, entry.architecture, entry.url, entry.sha256): identifier
                          for identifier, entry in self.images.items()}
         groups = {}
@@ -227,7 +229,8 @@ class Setup:
                     availability = "Download only"
                     if identifier:
                         availability = "Windows recipe" if windows else "Build source"
-                    choices.append(CHOICE(f"{label} · {availability}", (label, image, identifier)))
+                    choice_label = label if original else f"{label} · {availability}"
+                    choices.append(CHOICE(choice_label, (label, architecture, image, identifier)))
             if choices:
                 groups.setdefault(path.parent.name, {})[path.stem] = (release.status, choices)
 
@@ -259,7 +262,12 @@ class Setup:
         selected = edit({}, steps, self.prompt)
         if not selected:
             return
-        label, image, identifier = selected["image"]
+        label, architecture, image, identifier = selected["image"]
+        if original:
+            total_bytes = self.images[identifier].download_bytes if identifier else None
+            self.save_original(selected["distribution"], selected["version"], architecture,
+                               label, image, total_bytes)
+            return
         if identifier:
             self.show_notice(f"Selected {selected['distribution']} {selected['version']} · {label} as starting image.")
             return identifier
@@ -270,6 +278,30 @@ class Setup:
             if key in details:
                 lines.append(f"{title}  {details[key]}")
         self.show_notice("\n".join(lines))
+
+    def save_original(self, distribution, version, architecture, label, image, total_bytes):
+        lines = [f"{distribution} {version} · {label}", str(image.url)]
+        verified = image.sha256 or getattr(image, "sha512", None)
+        if not verified:
+            lines.append("No checksum is listed for this image.")
+        action = self.prompt(select("\n".join(lines), [CHOICE("Download original", "download")]))
+        if action is BACK:
+            return
+
+        self.terminal.quit_alternate_screen()
+        self.terminal.flush()
+        try:
+            path = download_original(self.project, distribution, version, architecture, image, total_bytes)
+            message = f"Saved {path.relative_to(self.project)}"
+            typer.echo(message)
+            self.show_notice(message)
+        except KeyboardInterrupt:
+            self.show_notice("Download cancelled.")
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            self.show_notice(str(error), error=True)
+        finally:
+            self.terminal.enter_alternate_screen()
+            self.terminal.flush()
 
     def edit_source(self):
         choices = [
@@ -544,6 +576,7 @@ def run_setup(setup):
             CHOICE("Image name and format", "output",
                    description=f"{output['name']} · {output['version']} · {output['format'].upper()}"),
             CHOICE("Review and build", "review", description="Check the final settings before starting."),
+            CHOICE("Download original image", "download", description="Save an ISO or cloud image without building."),
             CHOICE("Exit", BACK),
         ], back=False), hint="Build a VM image. Choose a section to change its settings.")
         if selected is BACK:
@@ -555,5 +588,7 @@ def run_setup(setup):
         elif selected == "review":
             if (plan := setup.review()) is not None:
                 return plan
+        elif selected == "download":
+            setup.browse_downloads(original=True)
         else:
             setup.output = edit(setup.output, setup.output_steps, setup.prompt)

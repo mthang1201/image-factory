@@ -3,9 +3,10 @@
 from contextlib import contextmanager, suppress
 from functools import partial
 import fcntl
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
@@ -17,7 +18,7 @@ import uuid
 import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
-from .config import ARTIFACT_DIR, DISK_SUFFIXES, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS, WINDOWS
+from .config import ARTIFACT_DIR, DISK_SUFFIXES, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS, WINDOWS, check_url
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
@@ -123,8 +124,9 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
                 if secret:
                     line = line.replace(secret, "[REDACTED]")
                 print(line, end="", flush=True)
-                log.write(line)
-                log.flush()
+                if log is not None:
+                    log.write(line)
+                    log.flush()
                 if inventory is not None:
                     package = re.fullmatch(
                         r"==> qemu\.(?:noble|windows): IMAGE_FACTORY_PACKAGE ([a-zA-Z0-9+._:\-]+) ([a-zA-Z0-9.+:~\-]+)",
@@ -148,17 +150,19 @@ def stream(args, log, *, env=None, cwd=None, inventory=None, secret=None):
                         with suppress(ProcessLookupError):
                             os.killpg(child.pid, signal.SIGKILL)
                         remaining, _ = child.communicate()
-                log.write(remaining.replace(secret, "[REDACTED]") if secret else remaining)
-                log.flush()
+                if log is not None:
+                    log.write(remaining.replace(secret, "[REDACTED]") if secret else remaining)
+                    log.flush()
             # Packer may exit before a guest or plugin in its process group.
             with suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
             raise
         if status:
-            raise RuntimeError(f"{args[0]} {args[1]} failed with exit status {status}. See build.log.")
+            hint = " See build.log." if log is not None else ""
+            raise RuntimeError(f"{args[0]} {args[1]} failed with exit status {status}.{hint}")
 
 
-def download(url, source, max_bytes, total_bytes, log):
+def download(url, source, max_bytes, total_bytes, log, *, redirects=0, timeout=900):
     mib = 1024**2
 
     def progress(elapsed):
@@ -173,9 +177,52 @@ def download(url, source, max_bytes, total_bytes, log):
 
     with heartbeat("Downloading source image", progress, interval=3):
         stream(["curl", "-q", "--fail", "--silent", "--show-error", "--proto", "=https",
-                "--location", "--max-redirs", "0", "--connect-timeout", "15", "--max-time", "900",
+                "--proto-redir", "=https", "--location", "--max-redirs", str(redirects),
+                "--connect-timeout", "15", "--max-time", str(timeout),
                 "--max-filesize", str(max_bytes), "--output", str(source), "--", url], log)
     report(f"Download complete · {source.stat().st_size / mib:.1f} MiB")
+
+
+def download_original(root, distribution, version, architecture, image, total_bytes=None):
+    url = str(image.url)
+    check_url(url, {image.url.host})
+    filename = PurePosixPath(image.url.path or "").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in (*DISK_SUFFIXES, ".iso"):
+        raise ValueError("The catalog URL must name an ISO or disk image")
+    cache = directory(root / "images/cache" / distribution / version / architecture)
+    destination = cache / filename
+    checksums = {name: digest for name in ("sha256", "sha512")
+                 if (digest := getattr(image, name, None))}
+
+    def matches(path):
+        for algorithm, digest in checksums.items():
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, algorithm).hexdigest() != digest:
+                    return False
+        return True
+
+    with cancellation(), tempfile.TemporaryDirectory(dir=cache) as temporary:
+        if checksums and destination.is_file() and not destination.is_symlink() and matches(destination):
+            return destination
+        source = Path(temporary) / filename
+        available = shutil.disk_usage(cache).free
+        if available == 0 or (total_bytes and total_bytes > available):
+            raise ValueError("Not enough free space to download this image")
+        download(url, source, available, total_bytes, None, redirects=5 if checksums else 0, timeout=3600)
+        if source.stat().st_size == 0:
+            raise ValueError("The download is empty")
+        if checksums:
+            report("Verifying the original image checksum")
+            if not matches(source):
+                raise ValueError("Source checksum mismatch. Check the catalog URL and digest.")
+        else:
+            with source.open("rb") as stream:
+                stream.seek(16 * 2048 + 1)
+                if stream.read(5) != b"CD001":
+                    raise ValueError("The server did not return an ISO image")
+        source.replace(destination)
+    return destination
 
 
 def acquire(root, plan, scratch, log):
