@@ -1,7 +1,7 @@
 """Find eligible input files and completed images."""
 
 from .artifacts import released_image
-from .config import DISK_SUFFIXES
+from .config import ARTIFACT_DIR, DISK_SUFFIXES
 
 
 def discover(project, folder, suffixes):
@@ -17,11 +17,14 @@ def local_images(project):
 
 
 def previous_images(project, adapter=None):
-    for path in discover(project, "outputs", DISK_SUFFIXES):
+    artifacts = project / ARTIFACT_DIR
+    flat = sorted(artifacts.glob("*")) if artifacts.resolve() == artifacts else []
+    for path in [*flat, *discover(project, "outputs", DISK_SUFFIXES)]:
+        if path.suffix not in DISK_SUFFIXES or not path.is_file() or path.is_symlink():
+            continue
         try:
-            manifest, image = released_image(path.parent)
-            if (path == image and manifest["validation"] == "passed"
-                    and (adapter is None or manifest["source"]["adapter"] == adapter)):
+            manifest, _ = released_image(path, require_validated=True)
+            if adapter is None or manifest["source"]["adapter"] == adapter:
                 yield path
         except (ValueError, OSError, KeyError):
             continue

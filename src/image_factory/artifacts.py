@@ -6,7 +6,7 @@ import fcntl
 import json
 from pathlib import Path
 
-from .config import DISK_FORMATS
+from .config import ARTIFACT_DIR, DISK_FORMATS
 
 
 def timestamp():
@@ -39,9 +39,47 @@ def lock(root):
         yield
 
 
+def artifact_name(recipe, finished=None):
+    date = datetime.fromisoformat(finished).strftime("%Y%m%dT%H%M%SZ") if finished else "<UTC-build-time>"
+    name = recipe.name
+    if name != recipe.adapter and not name.startswith(f"{recipe.adapter}-"):
+        name = f"{recipe.adapter}-{name}"
+    return f"{name}-v{recipe.version}-{date}.{recipe.output.format}"
+
+
+def is_flat_artifact(path):
+    return path.parent.parts[-2:] == Path(ARTIFACT_DIR).parts
+
+
+def record_directory(path):
+    if is_flat_artifact(path):
+        records = path.parent / ".records" / path.name
+    else:
+        records = path if path.is_dir() else path.parent
+    if not records.is_dir() or records.resolve() != records:
+        raise ValueError(f"Build records not found for {path}")
+    return records
+
+
+def publish_image(work, image, destination):
+    records = directory(destination.parent / ".records") / destination.name
+    staged_image = records / image.relative_to(work)
+    if any(path.exists() or path.is_symlink() for path in (destination, records)):
+        raise FileExistsError(f"Image already exists: {destination}")
+    try:
+        work.rename(records)
+        # Publish the disk last so readers can only find it once its records exist.
+        staged_image.rename(destination)
+    except (OSError, KeyboardInterrupt):
+        if records.exists() and not destination.exists():
+            records.rename(work)
+        raise
+
+
 def released_image(path, *, require_validated=False):
-    manifest = json.loads((path / "manifest.json").read_text())
-    status = json.loads((path / "status.json").read_text())
+    records = record_directory(path)
+    manifest = json.loads((records / "manifest.json").read_text())
+    status = json.loads((records / "status.json").read_text())
     if status["status"] not in {"succeeded", "unvalidated"}:
         raise ValueError("Output is incomplete")
     if require_validated and (status["status"] != "succeeded" or manifest["validation"] != "passed"):
@@ -49,17 +87,23 @@ def released_image(path, *, require_validated=False):
     artifact = manifest["artifact"]
     disk_format = artifact["format"]
     filename = artifact["path"]
-    valid_names = ("image.raw", "image.img") if disk_format == "raw" else (f"image.{disk_format}",)
-    if disk_format not in DISK_FORMATS or filename not in valid_names:
+    suffixes = (".raw", ".img") if disk_format == "raw" else (f".{disk_format}",)
+    if is_flat_artifact(path):
+        image = path
+        valid_names = (image.name,)
+    else:
+        image = records / filename
+        valid_names = tuple(f"image{suffix}" for suffix in suffixes)
+    if disk_format not in DISK_FORMATS or filename not in valid_names or image.suffix not in suffixes:
         raise ValueError("Invalid artifact path in manifest")
-    image = path / filename
-    if image.is_symlink() or not image.is_file():
+    if (not path.is_dir() and image != path) or image.resolve() != image or not image.is_file():
         raise ValueError("Invalid artifact path in manifest")
     return manifest, image
 
 
 def output_path(root, reference):
     path = root / Path(reference)
-    if not path.is_relative_to(root / "outputs") or path.resolve(strict=True) != path:
-        raise ValueError("Choose a completed build directory under outputs/")
+    flat = path.parent == root / ARTIFACT_DIR and path.is_file()
+    if (not flat and not path.is_relative_to(root / "outputs")) or path.resolve(strict=True) != path:
+        raise ValueError(f"Choose a completed image under {ARTIFACT_DIR}/ or outputs/")
     return path

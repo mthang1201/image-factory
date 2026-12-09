@@ -9,8 +9,10 @@ import questionary
 import typer
 import yaml
 
+from .artifacts import artifact_name
 from .config import (
-    Component, Digest, DISK_SUFFIXES, MANDATORY, Package, Recipe, RPM_DISTROS, Slug, WINDOWS,
+    ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, MANDATORY, RPM_DISTROS, WINDOWS,
+    Component, Digest, Package, Recipe, Slug,
     catalog, check_url, download_releases, input_path, presets, resolve,
 )
 from .discovery import discover, local_images, previous_images
@@ -365,7 +367,7 @@ class Setup:
         try:
             check_url(value, self.hosts)
         except ValueError:
-            return "Enter a direct HTTPS URL on a host approved in catalog/settings.yaml."
+            return f"Enter a direct HTTPS URL on a host approved in {IMAGE_SETTINGS}."
         return True
 
     def valid_local(self, value):
@@ -511,7 +513,7 @@ class Setup:
             "Local packages": ", ".join(item.path for item in plan.local_packages) or "None",
             "Build VM": f"{vm.cpus} vCPU · {vm.memory_mb} MiB RAM",
             "Image disk": f"{vm.disk_size_gib} GiB virtual capacity",
-            "Output": f"outputs/{recipe.name}/{recipe.version}/<build-id>/image.{recipe.output.format}",
+            "Output": f"{ARTIFACT_DIR}/{artifact_name(recipe)}",
             "Boot validation": "Required",
         }
         summary = "\n".join(f"  {label:<16}  {value}" for label, value in rows.items())

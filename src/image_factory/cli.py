@@ -12,8 +12,9 @@ from typing import Annotated
 import typer
 import yaml
 
-from .artifacts import lock, output_path, released_image
-from .config import Component, Profile, Recipe, catalog, download_releases, load_yaml, presets, resolve
+from .artifacts import artifact_name, lock, output_path, record_directory, released_image
+from .config import (ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, Component, Profile, Recipe,
+                     catalog, download_releases, load_yaml, presets, resolve)
 from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
                      doctor as check_host, resources, run_build, verify_artifact)
 from .validation import check_disk, disk_info
@@ -50,8 +51,8 @@ def root(recipe: Path | None = None):
     configured = os.environ.get("IMAGE_FACTORY_ROOT")
     if configured:
         project = Path(configured).resolve()
-        if not (project / "catalog" / "settings.yaml").is_file():
-            raise ValueError(f"IMAGE_FACTORY_ROOT has no catalog/settings.yaml: {project}")
+        if not (project / IMAGE_SETTINGS).is_file():
+            raise ValueError(f"IMAGE_FACTORY_ROOT has no {IMAGE_SETTINGS}: {project}")
         return project
 
     working = Path.cwd().resolve()
@@ -63,7 +64,7 @@ def root(recipe: Path | None = None):
         candidates.append(Path(sys.prefix).resolve().parent)
 
     for project in candidates:
-        if (project / "catalog" / "settings.yaml").is_file():
+        if (project / IMAGE_SETTINGS).is_file():
             return project
     raise ValueError("Image Factory catalog not found. Run from a checkout or set IMAGE_FACTORY_ROOT.")
 
@@ -132,8 +133,8 @@ def read_recipe(file):
 
 
 def show_plan(project, plan):
-    emit({**plan.document(), "output_directory": str(
-        project / "outputs" / plan.recipe.name / plan.recipe.version / "<build-id>"),
+    emit({**plan.document(), "output_directory": str(project / ARTIFACT_DIR),
+          "output_filename": artifact_name(plan.recipe),
           "boot_validation": "required" if plan.recipe.validation.boot_test else "disabled"})
 
 
@@ -147,7 +148,7 @@ def plan(file: RecipeFile):
 
 def execute_plan(project, resolved):
     destination, result = run_build(project, resolved)
-    typer.echo(f"{result['status']}: {destination / ('image.' + resolved.recipe.output.format)}")
+    typer.echo(f"{result['status']}: {destination.relative_to(project)}")
 
 
 @app.callback()
@@ -183,8 +184,11 @@ def build(file: Annotated[Path | None, typer.Option("-f", "--file",
 @app.command()
 @command
 def rebuild(file: Path):
-    """Build a new image from a saved recipe."""
+    """Build a new image from a saved recipe or a completed image file."""
     project = root(file)
+    if file.suffix in DISK_SUFFIXES:
+        _, image = released_image(output_path(project, file))
+        file = record_directory(image) / "recipe.yaml"
     execute_plan(project, resolve(project, read_recipe(file)))
 
 
@@ -192,7 +196,7 @@ def rebuild(file: Path):
 @command
 def validate(output: Path):
     """Verify a completed output and repeat two fresh KVM boots."""
-    project = root()
+    project = root(output)
     manifest, image = released_image(output_path(project, output))
     artifact = manifest["artifact"]
     host = check_host()

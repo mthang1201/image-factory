@@ -21,6 +21,9 @@ DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
 DiskOutput = Literal[DiskFormat, "img"]
 DISK_FORMATS = get_args(DiskFormat)
 DISK_SUFFIXES = tuple(f".{kind}" for kind in get_args(DiskOutput))
+IMAGE_SETTINGS = "images/settings.yaml"
+ARTIFACT_DIR = "images/artifacts"
+OUTPUT_DIRS = (ARTIFACT_DIR, "outputs")
 SourceKind = Literal["disk", "iso"]
 SourceFormat = Literal[DiskFormat, "iso"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
@@ -245,13 +248,13 @@ class Plan:
 
 
 def download_releases(root):
-    directory = root / "catalog" / "downloads"
+    directory = root / "images" / "sources"
     for path in sorted(directory.glob("*/*.yaml")):
         yield path, ReleaseDownloads.model_validate(load_yaml(path))
 
 
 def catalog(root):
-    settings = CatalogSettings.model_validate(load_yaml(root / "catalog/settings.yaml"))
+    settings = CatalogSettings.model_validate(load_yaml(root / IMAGE_SETTINGS))
     images = {}
     for path, release in download_releases(root):
         for identifier, entry in release.build_images.items():
@@ -322,10 +325,10 @@ def resolve(root, recipe):
         if source.kind == "iso":
             path = input_path(root, source.path, ("inputs/images",), (".iso",))
         else:
-            path = input_path(root, source.path, ("inputs/images", "outputs"), DISK_SUFFIXES)
-        if path.is_relative_to(root / "outputs"):
-            from .artifacts import released_image
-            manifest, image = released_image(path.parent, require_validated=True)
+            path = input_path(root, source.path, ("inputs/images", *OUTPUT_DIRS), DISK_SUFFIXES)
+        if any(path.is_relative_to(root / folder) for folder in OUTPUT_DIRS):
+            from .artifacts import output_path, released_image
+            manifest, image = released_image(output_path(root, path), require_validated=True)
             if manifest["source"]["adapter"] != recipe.adapter:
                 raise ValueError("Previous output is incompatible with the recipe adapter")
             if image != path:

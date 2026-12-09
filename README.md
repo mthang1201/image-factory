@@ -15,7 +15,7 @@ python -m pip install .
 image-factory doctor
 ~~~
 
-The CLI finds the project by looking for `catalog/settings.yaml` in the current directory and its parents, then beside the recipe and its parents, then beside the virtual environment. Set `IMAGE_FACTORY_ROOT` to an absolute path to select a checkout explicitly. Builds in the same checkout share a lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
+The CLI finds the project by looking for `images/settings.yaml` in the current directory and its parents, then beside the recipe and its parents, then beside the virtual environment. Set `IMAGE_FACTORY_ROOT` to an absolute path to select a checkout explicitly. Builds in the same checkout share a lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
 
 ## Build an image
 
@@ -41,9 +41,9 @@ Use **Starting image → Choose a build image** to see catalog images available 
 
 Set **Image name and format → Disk format** or the recipe's `output.format` to `qcow2`, `raw`, `img`, `vdi`, or `vmdk`. IMG saves RAW data with an `.img` extension. Use VDI as an existing VirtualBox hard disk or the single-file VMDK as an existing VMware Workstation or Fusion hard disk. Keep the build's x86-64 guest and BIOS boot mode when configuring the VM. ESXi can require a disk import. Image Factory verifies exported disks with QEMU/KVM. Use ISO for installation media in the recipe's `source`.
 
-Image Factory reads `catalog/downloads/<distribution>/<release>.yaml` at runtime. Add approved recipe sources under `build_images` in a release file. The `iso` and `cloud` sections supply the manual download list. Approved HTTPS hosts and guides live in `catalog/settings.yaml`. Verified remote build media are cached under `catalog/cache/<sha256>.iso` or `catalog/cache/<sha256>.img`.
+Image Factory reads `images/sources/<distribution>/<release>.yaml` at runtime. Add approved recipe sources under `build_images` in a release file. The `iso` and `cloud` sections supply the manual download list. Approved HTTPS hosts and guides live in `images/settings.yaml`. Verified remote build media are cached under `images/cache/<sha256>.iso` or `images/cache/<sha256>.img`.
 
-Use `image-factory list downloads` to look up installation media and image downloads by distribution, version, and architecture. The list includes SHA-256 or SHA-512 checksums where recorded. Edit the per-release YAML files under [catalog/downloads](catalog/downloads) to maintain this list. These links are for manual download. Use `image-factory list images` for sources available to build recipes.
+Use `image-factory list downloads` to look up installation media and image downloads by distribution, version, and architecture. The list includes SHA-256 or SHA-512 checksums where recorded. Edit the per-release YAML files under [images/sources](images/sources) to maintain this list. These links are for manual download. Use `image-factory list images` for sources available to build recipes.
 
 For Ubuntu ISO entries marked `server-minimized`, select **Ubuntu Server (minimized)** in the live installer. Entries marked `legacy-netboot` use the older `mini.iso` installer and fetch packages over the network. For CentOS Stream Boot ISOs, use a network installation source and select **Minimal Install** under **Software Selection → Base Environment**. CentOS Stream 10 on amd64 requires an x86-64-v3 CPU or VM CPU model.
 
@@ -64,9 +64,9 @@ source:
   path: inputs/images/custom.qcow2
 ~~~
 
-A local source can reference an image from a validated run under `outputs/`. All local inputs must reside inside the workspace without symlinks. Choose Ubuntu 24.04 amd64 cloud disks that support the adapter's BIOS and VirtIO devices and accept fresh NoCloud metadata. The worker inspects the private copy with `qemu-img` before handing it to Packer.
+A local source can reference an image from a validated run under `images/artifacts/` or the legacy `outputs/`. All local inputs must reside inside the workspace without symlinks. Choose Ubuntu 24.04 amd64 cloud disks that support the adapter's BIOS and VirtIO devices and accept fresh NoCloud metadata. The worker inspects the private copy with `qemu-img` before handing it to Packer.
 
-For a remote disk, set `source.type: url`, `source.kind: disk`, `source.url` to a direct HTTPS URL from an approved host in `catalog/settings.yaml`, and `source.sha256` to a trusted digest. Use approved media and packages because they execute on the worker or in its guest.
+For a remote disk, set `source.type: url`, `source.kind: disk`, `source.url` to a direct HTTPS URL from an approved host in `images/settings.yaml`, and `source.sha256` to a trusted digest. Use approved media and packages because they execute on the worker or in its guest.
 
 Add reviewed DEBs under `inputs/packages/` and select them in the recipe.
 
@@ -139,15 +139,16 @@ Select **OpenStack Octavia Amphora** in the catalog to see the [OpenStack Amphor
 
 ## Results and repeat builds
 
-Completed outputs live in `outputs/<name>/<version>/<build-id>/`. Each directory includes the disk, `checksum.sha256`, a resolved `recipe.yaml`, the factory and Packer manifests, `validation.json`, `status.json`, and `build.log`. The factory manifest records source and template digests, component revisions, installed package versions, tool versions, and disk geometry. Keep the disk and its checksum together when copying an image.
+Completed image files live directly under `images/artifacts/`. Their filenames include the OS and release, the optional recipe name, the image version, and the build completion time in UTC (`YYYYMMDDThhmmssZ`). Build records live under `images/artifacts/.records/<image-filename>/`, including the checksum, resolved recipe, manifests, validation report, status, and logs.
 
-~~~bash
-output='outputs/ubuntu-developer/1.0.0/<build-id>'
+```sh
+output='images/artifacts/ubuntu-24.04-custom-v1.0.0-20261209T103040Z.qcow2'
 image-factory validate "$output"
-image-factory rebuild "$output/recipe.yaml"
-~~~
+image-factory rebuild "$output"
+(cd images/artifacts && sha256sum -c ".records/${output##*/}/checksum.sha256")
+```
 
-Replace `<build-id>` with the ID printed by the build. Validation checks disk integrity and confirms that the image boots and initializes successfully. An Ubuntu recipe with `validation.boot_test: false` produces an `unvalidated` result after disk checks. A subsequent `validate` prints a new report and preserves the original records.
+Use the filename printed by the build. Validation checks disk integrity and confirms that the image boots and initializes successfully. An Ubuntu recipe with `validation.boot_test: false` produces an `unvalidated` result after disk checks. A subsequent `validate` prints a new report and preserves the original records.
 
 A rebuild creates a new output with pinned source and local package digests. The CLI checks the saved resolved package list and component and profile versions. Repository updates and guest timestamps can change the output checksum. Use package pins and repository snapshots when you need stronger reproducibility.
 
@@ -156,5 +157,5 @@ A rebuild creates a new output with pinned source and local package digests. The
 - **KVM unavailable.** Run `image-factory doctor` and check that your account can read and write `/dev/kvm`.
 - **Checksum mismatch.** Verify the approved digest and fetch the matching disk or DEB again.
 - **SSH or shutdown timeout.** Check the per-run log for QEMU launch, SeaBIOS, loopback forwarding, NoCloud setup, and the finalizer. Allow Packer time to clean up after cancellation.
-- **Low disk space.** Check the checkout filesystem. Move older project artifacts to approved storage before retrying. Keep `work/` and `outputs/` on the same filesystem for atomic release.
+- **Low disk space.** Check the checkout filesystem. Move older project artifacts to approved storage before retrying. Keep `work/` and `images/artifacts/` on the same filesystem for atomic release.
 - **Interrupted or failed run.** Records stay in `work/<build-id>/`. After a hard interruption, check that no process from that run remains. Remove only that run's transient files after its processes have exited. Keep the common lock file in place.

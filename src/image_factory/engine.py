@@ -16,8 +16,8 @@ import uuid
 
 import yaml
 
-from .artifacts import directory, lock, released_image, timestamp, write_json
-from .config import DISK_SUFFIXES, LocalSource, Resolution, RPM_DISTROS, WINDOWS
+from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
+from .config import ARTIFACT_DIR, DISK_SUFFIXES, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS, WINDOWS
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows
@@ -187,8 +187,8 @@ def acquire(root, plan, scratch, log):
     max_bytes = min(max_bytes, plan.source.get("download_bytes", max_bytes))
     if isinstance(plan.recipe.source, LocalSource):
         original = root / plan.source["path"]
-        if original.is_relative_to(root / "outputs"):
-            manifest, _ = released_image(original.parent, require_validated=True)
+        if any(original.is_relative_to(root / folder) for folder in OUTPUT_DIRS):
+            manifest, _ = released_image(output_path(root, original), require_validated=True)
             recorded = manifest["artifact"]["sha256"]
             if expected and expected != recorded:
                 raise ValueError("Recipe checksum conflicts with the previous output manifest")
@@ -199,7 +199,7 @@ def acquire(root, plan, scratch, log):
         subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
                        check=True)
     else:
-        cached = directory(root / "catalog" / "cache") / f"{expected}{suffix}"
+        cached = directory(root / "images" / "cache") / f"{expected}{suffix}"
         if (cached.is_file() and not cached.is_symlink() and cached.stat().st_size <= max_bytes
                 and sha256(cached) == expected):
             report("Using verified cached source image")
@@ -351,10 +351,11 @@ def run_build(root, plan):
     if any(character in str(root) for character in ",\r\n"):
         raise ValueError("Project path must not contain commas or line breaks")
     with cancellation(), lock(root):
-        output = directory(root / "outputs" / recipe.name / recipe.version)
+        output = directory(root / ARTIFACT_DIR)
+        records = directory(output / ".records")
         work_root = directory(root / "work")
-        if output.stat().st_dev != work_root.stat().st_dev:
-            raise ValueError("work/ and outputs/ must share a filesystem")
+        if any(path.stat().st_dev != work_root.stat().st_dev for path in (output, records)):
+            raise ValueError(f"work/ and {ARTIFACT_DIR}/ must share a filesystem")
         requirements = {"required_disk_bytes": windows_build_space(root, plan)} if windows else {}
         resources(work_root, recipe.build.cpus, recipe.build.memory_mb,
                   recipe.build.disk_size_gib, **requirements)
@@ -423,9 +424,13 @@ def run_build(root, plan):
                 template_files.extend(disk_template / file for file in (
                     "provision.sh", "finalize.sh", "defaults/packages",
                 ))
+            finished = timestamp()
+            destination = output / artifact_name(recipe, finished)
+            if any(path.exists() or path.is_symlink() for path in (destination, records / destination.name)):
+                destination = destination.with_stem(f"{destination.stem}-{build_id[:8]}")
             write_json(work / "manifest.json", {
                 "schema_version": 1, "build_id": build_id, "started_at": started,
-                "finished_at": timestamp(), "host": host, "disk_model": "virtio",
+                "finished_at": finished, "host": host, "disk_model": "virtio",
                 "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
                 "template_files": {str(file.relative_to(template_base)): sha256(file)
                                    for file in template_files},
@@ -433,17 +438,16 @@ def run_build(root, plan):
                 "profile_version": plan.profile_version, "installed_packages": inventory,
                 **({"windows": windows} if windows else {}),
                 "validation": result["status"],
-                "artifact": {"path": image.name, "format": disk_format,
+                "artifact": {"path": destination.name, "format": disk_format,
                              "size_bytes": image.stat().st_size,
                              "virtual_size": disk_size,
                              "sha256": result["sha256"]},
             })
             write_json(work / "validation.json", result)
-            (work / "checksum.sha256").write_text(f"{result['sha256']}  {image.name}\n")
+            (work / "checksum.sha256").write_text(f"{result['sha256']}  {destination.name}\n")
             report("Saving the image and build records")
             update("succeeded" if result["status"] == "passed" else "unvalidated")
-            destination = output / build_id
-            work.rename(destination)
+            publish_image(work, image, destination)
         except (Exception, KeyboardInterrupt) as error:
             if work.exists():
                 for suffix in DISK_SUFFIXES:
