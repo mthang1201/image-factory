@@ -9,13 +9,15 @@ try {
     if ($env:COMPUTERNAME -ne ('factory-' + $nonce.Substring(0, 7))) {
         throw 'Config-drive hostname was not applied'
     }
-    $admin = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }
+    $accounts = @(Get-CimInstance Win32_UserAccount -Filter "LocalAccount=True AND SID LIKE '%-500'")
+    if ($accounts.Count -ne 1) { throw 'Could not identify the built-in Administrator account' }
+    $admin = $accounts[0]
     $winlogon = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-    $winrm = Get-Service WinRM
+    $winrm = Get-CimInstance Win32_Service -Filter "Name='WinRM'"
     $remaining = @(
-        if ($admin.Enabled) { 'built-in Administrator is enabled' }
+        if (-not $admin.Disabled) { 'built-in Administrator is enabled' }
         if ($winlogon.AutoAdminLogon -eq '1' -or $winlogon.DefaultPassword) { 'autologon is configured' }
-        if ($winrm.Status -ne 'Stopped' -or $winrm.StartType -ne 'Disabled') { 'WinRM is enabled' }
+        if (-not $winrm -or $winrm.State -ne 'Stopped' -or $winrm.StartMode -ne 'Disabled') { 'WinRM is enabled' }
         if (Get-ScheduledTask -TaskName ImageFactoryFinalize -ErrorAction SilentlyContinue) { 'finalizer task exists' }
         if (Get-ChildItem Cert:\LocalMachine\My | Where-Object FriendlyName -EQ 'Temporary Image Factory WinRM') {
             'temporary WinRM certificate exists'
@@ -39,11 +41,12 @@ try {
             throw "Installed product version does not match: $code"
         }
     }
-    $result = @{hostname = $env:COMPUTERNAME; machine_sid = $admin.SID.AccountDomainSid.Value}
+    $adminSid = New-Object System.Security.Principal.SecurityIdentifier -ArgumentList $admin.SID
+    $result = @{hostname = $env:COMPUTERNAME; machine_sid = $adminSid.AccountDomainSid.Value}
 } catch {
     $result = @{error = $_.Exception.Message}
 }
-$port = [System.IO.Ports.SerialPort]::new('COM1', 115200, 'None', 8, 'One')
+$port = New-Object System.IO.Ports.SerialPort -ArgumentList 'COM1', 115200, 'None', 8, 'One'
 try {
     $port.Open()
     $port.WriteLine("IMAGE_FACTORY_READY $nonce $($result | ConvertTo-Json -Compress)")

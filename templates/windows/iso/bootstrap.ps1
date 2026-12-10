@@ -1,15 +1,61 @@
 $ErrorActionPreference = 'Stop'
 
+$settings = Get-Content "$PSScriptRoot\payload\settings.json" -Raw | ConvertFrom-Json
+$legacy = $settings.build_number -eq '9200'
 foreach ($driver in @('network', 'serial')) {
-    & pnputil.exe /add-driver "$PSScriptRoot\drivers\$driver\*.inf" /install
-    if ($LASTEXITCODE -notin @(0, 3010)) {
-        throw "VirtIO driver installation failed: $driver"
+    if ($legacy) {
+        foreach ($inf in Get-ChildItem "$PSScriptRoot\drivers\$driver\*.inf") {
+            & pnputil.exe -i -a $inf.FullName
+            if ($LASTEXITCODE -notin @(0, 3010)) {
+                throw "VirtIO driver installation failed: $($inf.Name)"
+            }
+        }
+    } else {
+        & pnputil.exe /add-driver "$PSScriptRoot\drivers\$driver\*.inf" /install
+        if ($LASTEXITCODE -notin @(0, 3010)) {
+            throw "VirtIO driver installation failed: $driver"
+        }
     }
 }
 
 Set-Service WinRM -StartupType Automatic
 Start-Service WinRM
-$cert = New-SelfSignedCertificate -DnsName 'image-factory' -CertStoreLocation Cert:\LocalMachine\My
+if ($legacy) {
+    # The legacy PKI module does not consistently provide New-SelfSignedCertificate.
+    $request = Join-Path $env:TEMP 'image-factory-winrm.inf'
+    $response = Join-Path $env:TEMP 'image-factory-winrm.cer'
+    try {
+        @'
+[Version]
+Signature="$Windows NT$"
+[NewRequest]
+Subject="CN=image-factory"
+RequestType=Cert
+MachineKeySet=TRUE
+KeyLength=2048
+HashAlgorithm=sha256
+ProviderName="Microsoft RSA SChannel Cryptographic Provider"
+KeySpec=1
+KeyUsage=0xa0
+[EnhancedKeyUsageExtension]
+OID=1.3.6.1.5.5.7.3.1
+'@ | Set-Content -LiteralPath $request -Encoding ASCII
+        & certreq.exe -new -machine -q $request $response
+        if ($LASTEXITCODE -ne 0) { throw 'Temporary WinRM certificate creation failed' }
+        $issued = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $response
+        $cert = Get-Item "Cert:\LocalMachine\My\$($issued.Thumbprint)" -ErrorAction SilentlyContinue
+        if (-not $cert -or -not $cert.HasPrivateKey) {
+            & certreq.exe -accept -machine -q $response
+            if ($LASTEXITCODE -ne 0) { throw 'Temporary WinRM certificate installation failed' }
+            $cert = Get-Item "Cert:\LocalMachine\My\$($issued.Thumbprint)"
+        }
+        if (-not $cert.HasPrivateKey) { throw 'Temporary WinRM certificate has no private key' }
+    } finally {
+        Remove-Item -LiteralPath $request, $response -ErrorAction SilentlyContinue
+    }
+} else {
+    $cert = New-SelfSignedCertificate -DnsName 'image-factory' -CertStoreLocation Cert:\LocalMachine\My
+}
 $cert.FriendlyName = 'Temporary Image Factory WinRM'
 New-Item WSMan:\localhost\Listener -Transport HTTPS -Address '*' -CertificateThumbprint $cert.Thumbprint -Force |
     Out-Null

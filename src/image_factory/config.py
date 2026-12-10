@@ -23,7 +23,8 @@ Adapter = Literal[
     "centos-stream-9", "centos-stream-10",
     "almalinux-8", "almalinux-9", "almalinux-10",
     "rocky-linux-8", "rocky-linux-9", "rocky-linux-10",
-    "windows-server-2016", "windows-server-2019", "windows-server-2022", "windows-server-2025",
+    "windows-server-2012", "windows-server-2016", "windows-server-2019",
+    "windows-server-2022", "windows-server-2025",
 ]
 DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
 DiskOutput = Literal[DiskFormat, "img"]
@@ -39,6 +40,7 @@ Firmware = Literal["bios", "uefi"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
 WINDOWS = "windows-server-2022"
 WINDOWS_RELEASES = {
+    "windows-server-2012": ("9200", "2k12"),
     "windows-server-2016": ("14393", "2k16"),
     "windows-server-2019": ("17763", "2k19"),
     WINDOWS: ("20348", "2k22"),

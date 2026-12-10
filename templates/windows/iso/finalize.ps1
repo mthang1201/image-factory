@@ -4,7 +4,7 @@ Start-Sleep -Seconds 10
 
 # The serial log remains available after temporary build access is removed.
 function Write-FinalizerLog([string]$Message) {
-    $port = [System.IO.Ports.SerialPort]::new('COM1', 115200, 'None', 8, 'One')
+    $port = New-Object System.IO.Ports.SerialPort -ArgumentList 'COM1', 115200, 'None', 8, 'One'
     try {
         $port.Open()
         $port.WriteLine("IMAGE_FACTORY_FINALIZE $Message")
@@ -18,12 +18,21 @@ function Write-FinalizerLog([string]$Message) {
 
 try {
     Write-FinalizerLog 'Rotating temporary account credentials'
-    $admin = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }
     $random = New-Object byte[] 32
     $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($random) } finally { $rng.Dispose() }
-    $password = ConvertTo-SecureString ('Aa1!' + [Convert]::ToBase64String($random)) -AsPlainText -Force
-    Set-LocalUser -SID $admin.SID -Password $password
+    $password = 'Aa1!' + [Convert]::ToBase64String($random)
+    $legacy = -not (Get-Command Set-LocalUser -ErrorAction SilentlyContinue)
+    if ($legacy) {
+        $accounts = @(Get-CimInstance Win32_UserAccount -Filter "LocalAccount=True AND SID LIKE '%-500'")
+        if ($accounts.Count -ne 1) { throw 'Could not identify the built-in Administrator account' }
+        $admin = $accounts[0]
+        $account = [ADSI]"WinNT://$env:COMPUTERNAME/$($admin.Name),user"
+        $account.Invoke('SetPassword', $password) | Out-Null
+    } else {
+        $admin = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }
+        Set-LocalUser -SID $admin.SID -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+    }
 
     Write-FinalizerLog 'Removing temporary WinRM and autologon settings'
     $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
@@ -59,7 +68,12 @@ try {
     $localAnswer = Join-Path $env:windir 'System32\Sysprep\ImageFactory-Unattend.xml'
     Copy-Item -LiteralPath $answer -Destination $localAnswer -Force
     Remove-Item -LiteralPath $PSScriptRoot -Force -Recurse
-    Disable-LocalUser -SID $admin.SID
+    if ($legacy) {
+        & net.exe user $admin.Name /active:no | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not disable the built-in Administrator account' }
+    } else {
+        Disable-LocalUser -SID $admin.SID
+    }
     Write-FinalizerLog 'Starting Sysprep generalization and shutdown'
     $result = Start-Process "$env:windir\System32\Sysprep\Sysprep.exe" -ArgumentList (
         "/generalize /oobe /shutdown /quiet /unattend:$localAnswer"

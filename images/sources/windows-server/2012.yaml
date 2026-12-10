@@ -4,3 +4,14 @@ iso:
     url: https://download.microsoft.com/download/6/D/A/6DAB58BA-F939-451D-9101-7DE07DC09C03/9200.16384.WIN8_RTM.120725-1247_X64FRE_SERVER_EVAL_EN-US-HRM_SSS_X64FREE_EN-US_DV5.ISO
     source_page: https://learn.microsoft.com/en-us/answers/questions/1188864/windows-server-2012-standard-eval-iso
     installer: windows-server-evaluation
+build_images:
+  windows-server-2012-eval-amd64:
+    title: Windows Server 2012 Evaluation
+    adapter: windows-server-2012
+    kind: iso
+    format: iso
+    architecture: amd64
+    firmware: bios
+    url: https://download.microsoft.com/download/6/D/A/6DAB58BA-F939-451D-9101-7DE07DC09C03/9200.16384.WIN8_RTM.120725-1247_X64FRE_SERVER_EVAL_EN-US-HRM_SSS_X64FREE_EN-US_DV5.ISO
+    download_bytes: 3694962688
+    preview: true

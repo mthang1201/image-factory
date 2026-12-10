@@ -2,5 +2,5 @@ id: windows-base
 title: Windows base
 description: VirtIO drivers, Cloudbase-Init, and the guest agent.
 version: 1
-supported_adapters: [windows-server-2016, windows-server-2019, windows-server-2022, windows-server-2025]
+supported_adapters: [windows-server-2012, windows-server-2016, windows-server-2019, windows-server-2022, windows-server-2025]
 components: [virtio, cloudbase-init, qemu-guest-agent]

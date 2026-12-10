@@ -105,13 +105,13 @@ image-factory build -f examples/ubuntu-server-iso.yaml
 
 For a local copy of the Ubuntu 24.04 Server amd64 installation ISO, use `source.type: local`, `source.kind: iso`, a path under `inputs/images/`, and the publisher's SHA-256. Allocate at least 3072 MiB RAM and 12 GiB of virtual disk.
 
-## Install Windows Server 2022 from ISO
+## Install Windows Server from ISO
 
 Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` and `prlimit` on the build host. The build requires at least 4096 MiB of RAM and a 32 GiB virtual disk. The CLI checks space for the guest disk and staged media before installation. It caps the disposable validation overlay to leave a host disk reserve.
 
 For Microsoft Evaluation media, copy the [Evaluation recipe](examples/windows-server-2022-eval.yaml) to `windows.yaml` and enter your VirtIO and Cloudbase-Init paths and SHA-256 checksums. Run `image-factory plan -f windows.yaml` to review the inputs. Run `image-factory build -f windows.yaml` to download and use the catalog ISO. Use a local ISO for licensed Standard media.
 
-Windows Server 2016, 2019, and 2025 use the same installer template as preview targets. Set the release-specific adapter and catalog source ID, supply the approved ISO checksum as `source.sha256`, and use the matching Desktop Experience edition, WIM index, and VirtIO drivers. Windows Server 2012 is available under **Download original image**.
+Windows Server 2012, 2016, 2019, and 2025 use the same installer template as preview targets. Set the release-specific adapter and catalog source ID, supply the approved ISO checksum as `source.sha256`, and use the matching full GUI edition, WIM index, and VirtIO drivers. For Windows Server 2012, use adapter `windows-server-2012` and source ID `windows-server-2012-eval-amd64`. Supply a VirtIO ISO with `2k12/amd64` drivers and a QEMU guest agent MSI that supports Windows Server 2012, plus a Cloudbase-Init MSI compatible with Windows Server 2012 build 9200.
 
 Create a recipe using the structure below. Replace each digest placeholder with the corresponding approved SHA-256. Set `image_index` to the Standard Desktop Experience image index on your ISO. For authorized evaluation media, use `ServerStandardEval` as the edition.
 

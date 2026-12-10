@@ -4,6 +4,7 @@ allowed_https_hosts:
 - cloud.centos.org
 - download.rockylinux.org
 - software-static.download.prss.microsoft.com
+- download.microsoft.com
 - cdimage.ubuntu.com
 - archive.ubuntu.com
 - ports.ubuntu.com
