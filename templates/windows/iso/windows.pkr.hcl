@@ -27,9 +27,39 @@ variable "firmware" {
   default = ""
 }
 
+variable "efi_firmware_code" {
+  type    = string
+  default = ""
+}
+
+variable "efi_firmware_vars" {
+  type    = string
+  default = ""
+}
+
+variable "secure_boot" {
+  type    = bool
+  default = false
+}
+
 variable "output_format" {
   type    = string
   default = "qcow2"
+}
+
+variable "disk_bus" {
+  type    = string
+  default = "virtio"
+}
+
+variable "balloon" {
+  type    = bool
+  default = false
+}
+
+variable "apply_updates" {
+  type    = bool
+  default = false
 }
 
 variable "disk_size_gib" {
@@ -39,6 +69,16 @@ variable "disk_size_gib" {
 
 variable "cpus" {
   type = number
+}
+
+variable "accelerator" {
+  type    = string
+  default = "kvm"
+}
+
+variable "cpu_model" {
+  type    = string
+  default = null
 }
 
 variable "memory_mb" {
@@ -63,26 +103,35 @@ source "qemu" "windows" {
   output_directory = "${var.work_dir}/disk"
   vm_name          = "image.${var.output_format}"
 
-  accelerator      = "kvm"
-  machine_type     = "pc"
-  firmware         = var.firmware
-  cpu_model        = "host"
-  cpus             = var.cpus
-  memory           = var.memory_mb
-  disk_interface   = "virtio"
-  net_device       = "virtio-net-pci"
-  headless         = true
-  vnc_bind_address = "127.0.0.1"
-  boot_wait        = "2s"
-  boot_command     = ["<enter><wait><enter><wait><enter>"]
-  qemuargs = [
+  accelerator       = var.accelerator
+  machine_type      = var.secure_boot ? "q35" : "pc"
+  firmware          = var.firmware
+  efi_firmware_code = var.efi_firmware_code != "" ? var.efi_firmware_code : null
+  efi_firmware_vars = var.efi_firmware_vars != "" ? var.efi_firmware_vars : null
+  cpu_model         = coalesce(var.cpu_model, var.accelerator == "tcg" ? "max" : "host")
+  cpus              = var.cpus
+  memory            = var.memory_mb
+  disk_interface    = var.disk_bus
+  disk_discard      = "unmap"
+  net_device        = "virtio-net-pci"
+  headless          = true
+  vnc_bind_address  = "127.0.0.1"
+  boot_wait         = "2s"
+  boot_command      = var.efi_firmware_code != "" ? [for i in range(15) : "<enter><wait>"] : ["<enter><wait><enter><wait><enter>"]
+  # Custom -device arguments replace Packer's generated devices. The SCSI disk
+  # still uses Packer's generated -drive with id drive0.
+  qemuargs = concat([
     ["-serial", "file:${var.work_dir}/installer.log"],
     ["-netdev", "user,id=user.0,restrict=on,hostfwd=tcp:127.0.0.1:{{ .SSHHostPort }}-:5986"],
     ["-device", "virtio-net-pci,netdev=user.0"],
     ["-device", "virtio-serial-pci"],
     ["-chardev", "null,id=agent"],
     ["-device", "virtserialport,chardev=agent,name=org.qemu.guest_agent.0"]
-  ]
+    ], var.disk_bus == "virtio-scsi" ? [
+    ["-device", "virtio-scsi-pci,id=scsi0"],
+    ["-device", "scsi-hd,bus=scsi0.0,drive=drive0"]
+    ] : [], var.balloon ? [["-device", "virtio-balloon-pci"]] : [],
+  var.secure_boot ? [["-global", "driver=cfi.pflash01,property=secure,value=on"]] : [])
 
   cd_label = "IFSEED"
   cd_files = ["${var.seed_dir}/*"]
@@ -94,25 +143,66 @@ source "qemu" "windows" {
   winrm_use_ssl  = true
   winrm_insecure = true
   winrm_port     = 5986
-  winrm_timeout  = "50m"
+  winrm_timeout  = var.accelerator == "tcg" ? "3h" : "50m"
 
   shutdown_command = "powershell.exe -NoProfile -Command Start-ScheduledTask -TaskName ImageFactoryFinalize"
-  shutdown_timeout = "15m"
+  shutdown_timeout = var.accelerator == "tcg" ? "45m" : "15m"
 }
 
 build {
   sources = ["source.qemu.windows"]
 
   provisioner "powershell" {
+    except           = var.apply_updates ? [] : ["qemu.windows"]
+    script           = "${path.root}/install-updates.ps1"
+    environment_vars = ["IF_UPDATE_KIND=os"]
+    timeout          = "3h"
+  }
+
+  provisioner "windows-restart" {
+    except          = var.apply_updates ? [] : ["qemu.windows"]
+    restart_timeout = var.accelerator == "tcg" ? "90m" : "45m"
+  }
+
+  provisioner "powershell" {
+    except           = var.apply_updates ? [] : ["qemu.windows"]
+    script           = "${path.root}/install-updates.ps1"
+    environment_vars = ["IF_UPDATE_KIND=dotnet"]
+    timeout          = "2h"
+  }
+
+  provisioner "windows-restart" {
+    except          = var.apply_updates ? [] : ["qemu.windows"]
+    restart_timeout = var.accelerator == "tcg" ? "90m" : "45m"
+  }
+
+  provisioner "powershell" {
     script = "${path.root}/install.ps1"
   }
 
   provisioner "windows-restart" {
-    restart_timeout = "20m"
+    restart_timeout = var.accelerator == "tcg" ? "45m" : "20m"
+  }
+
+  provisioner "powershell" {
+    except = var.apply_updates ? [] : ["qemu.windows"]
+    inline = [
+      "$ErrorActionPreference = 'Stop'",
+      "$root = 'C:/Windows/Temp/image-factory'",
+      ". \"$root/verify-updates.ps1\"",
+      "$updates = (Get-Content \"$root/settings.json\" -Raw | ConvertFrom-Json).updates",
+      "Assert-ImageFactoryUpdates $updates.os_revision $updates.dotnet_package",
+    ]
   }
 
   provisioner "powershell" {
     script = "${path.root}/prepare.ps1"
+  }
+
+  provisioner "file" {
+    direction   = "download"
+    source      = "C:/Windows/Temp/image-factory/setup-diagnostics.log"
+    destination = "${var.work_dir}/setup-diagnostics.log"
   }
 
   post-processor "manifest" {

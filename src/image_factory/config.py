@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 
@@ -23,7 +24,7 @@ Adapter = Literal[
     "centos-stream-9", "centos-stream-10",
     "almalinux-8", "almalinux-9", "almalinux-10",
     "rocky-linux-8", "rocky-linux-9", "rocky-linux-10",
-    "windows-server-2012", "windows-server-2016", "windows-server-2019",
+    "windows-server-2012", "windows-server-2012-r2", "windows-server-2016", "windows-server-2019",
     "windows-server-2022", "windows-server-2025",
 ]
 DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
@@ -41,6 +42,7 @@ MANDATORY = ["cloud-init", "qemu-guest-agent"]
 WINDOWS = "windows-server-2022"
 WINDOWS_RELEASES = {
     "windows-server-2012": ("9200", "2k12"),
+    "windows-server-2012-r2": ("9600", "2k12r2"),
     "windows-server-2016": ("14393", "2k16"),
     "windows-server-2019": ("17763", "2k19"),
     WINDOWS: ("20348", "2k22"),
@@ -101,11 +103,34 @@ class ApprovedFile(StrictModel):
     sha256: Digest
 
 
+class WindowsUpdates(StrictModel):
+    os: ApprovedFile
+    checkpoints: list[ApprovedFile] = Field(default_factory=list)
+    dotnet: ApprovedFile
+    os_revision: StrictInt = Field(ge=1)
+    dotnet_package: Annotated[str, StringConstraints(
+        pattern=r"^[a-zA-Z0-9_.~-]+$", max_length=256,
+    )]
+
+    @property
+    def media(self):
+        return [self.os, *self.checkpoints, self.dotnet]
+
+
 class WindowsOptions(StrictModel):
     image_index: StrictInt = Field(ge=1, le=64)
     edition: Literal["ServerStandard", "ServerStandardEval", "ServerDatacenter", "ServerDatacenterEval"]
     virtio_iso: ApprovedFile
     cloudbase_init_msi: ApprovedFile
+    guest_agent_msi: ApprovedFile | None = None
+    disk_bus: Literal["virtio", "virtio-scsi"] = "virtio"
+    firmware: Literal["bios", "uefi"] = "bios"
+    secure_boot: StrictBool = False
+    kms_host: Annotated[str, StringConstraints(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}(:[0-9]{1,5})?$",
+    )] | None = None
+    balloon: bool = False
+    updates: WindowsUpdates | None = None
 
 
 class Customization(StrictModel):
@@ -402,13 +427,37 @@ def resolve(root, recipe):
             raise ValueError("The Windows catalog ISO must include its download size")
         if recipe.build.memory_mb < 4096 or recipe.build.disk_size_gib < 32:
             raise ValueError("Windows Server requires at least 4096 MiB RAM and 32 GiB disk")
-        if recipe.customization.packages or recipe.customization.update_os:
+        if recipe.customization.packages:
             raise ValueError("Use approved local MSIs for Windows customization")
+        if recipe.customization.update_os:
+            raise ValueError("Use pinned windows.updates for Windows Server 2025 servicing")
         if not recipe.validation.boot_test:
             raise ValueError("Windows requires fresh boot validation")
+        if recipe.windows.secure_boot and recipe.windows.firmware != "uefi":
+            raise ValueError("Windows Secure Boot requires UEFI firmware")
+        if recipe.windows.kms_host:
+            if recipe.windows.edition.endswith("Eval"):
+                raise ValueError("KMS activation requires licensed Windows Server media")
+            _, separator, port = recipe.windows.kms_host.partition(":")
+            if separator and not 1 <= int(port) <= 65535:
+                raise ValueError("KMS port must be between 1 and 65535")
+        metadata["firmware"] = recipe.windows.firmware
         for media, suffix in ((recipe.windows.virtio_iso, ".iso"),
-                              (recipe.windows.cloudbase_init_msi, ".msi")):
-            media.path = input_path(root, media.path, ("inputs/windows",), (suffix,)).relative_to(root).as_posix()
+                              (recipe.windows.cloudbase_init_msi, ".msi"),
+                              (recipe.windows.guest_agent_msi, ".msi")):
+            if media is not None:
+                media.path = input_path(root, media.path, ("inputs/windows",), (suffix,)).relative_to(root).as_posix()
+        updates = recipe.windows.updates
+        if updates:
+            if recipe.adapter != "windows-server-2025":
+                raise ValueError("Pinned Windows updates require the Windows Server 2025 adapter")
+            names = set()
+            for media in updates.media:
+                path = input_path(root, media.path, ("inputs/windows/updates",), (".msu",))
+                if not re.fullmatch(r"[a-zA-Z0-9_.-]+", path.name) or path.name.casefold() in names:
+                    raise ValueError("Windows update files require distinct MSU filenames without spaces")
+                names.add(path.name.casefold())
+                media.path = path.relative_to(root).as_posix()
     elif recipe.windows is not None:
         raise ValueError("Windows media settings require the Windows Server adapter")
     if metadata["kind"] == "iso":

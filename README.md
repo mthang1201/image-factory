@@ -4,7 +4,7 @@ Image Factory builds standalone VM disks with Packer and QEMU/KVM. Use a YAML re
 
 ## Install
 
-Run the CLI as a non-root user with read and write access to `/dev/kvm` on an Ubuntu 24.04 x86-64 host. Install Git, Python 3.11 or later with virtual environment support, Bash, the OpenSSH client, `curl`, `genisoimage`, QEMU for x86-64, `qemu-img`, and SeaBIOS. Put the verified [Packer 1.14.2 binary](https://releases.hashicorp.com/packer/1.14.2/) on your PATH. Packer installs the pinned QEMU plugin when you start a build.
+Run the CLI as a non-root user on an Ubuntu 24.04 x86-64 host. Image Factory uses KVM when the account can read and write `/dev/kvm` and QEMU software emulation (TCG) when the device is missing or inaccessible. Install Git, Python 3.11 or later with virtual environment support, Bash, the OpenSSH client, `curl`, `genisoimage`, QEMU for x86-64, `qemu-img`, and SeaBIOS. Put the verified [Packer 1.14.2 binary](https://releases.hashicorp.com/packer/1.14.2/) on your PATH. Packer installs the pinned QEMU plugin when you start a build.
 
 ~~~bash
 git clone https://github.com/mthang1201/image-factory.git
@@ -17,7 +17,7 @@ image-factory doctor
 
 The CLI finds the project by looking for `images/settings.yaml` in the current directory and its parents, then beside the recipe and its parents, then beside the virtual environment. Set `IMAGE_FACTORY_ROOT` to an absolute path to select a checkout explicitly. Builds in the same checkout share a lock. If SeaBIOS is outside its standard package location, set `IMAGE_FACTORY_SEABIOS` to the firmware file. The default build needs two vCPUs, 1.5 GiB of guest RAM plus host reserve, and at least 26 GiB of free disk space. Allow outbound access to approved download hosts, Packer releases, and APT mirrors.
 
-For arm64 previews, install `qemu-system-aarch64` and AArch64 UEFI firmware. An ISO build also uses QEMU's RAM framebuffer ROM (`vgabios-ramfb.bin`, packaged in `seabios` on Ubuntu). Run `image-factory doctor --architecture arm64`. Linux AArch64 workers use KVM. Linux x86-64 workers can use QEMU software emulation, which takes longer. If needed, set `IMAGE_FACTORY_ARM_FIRMWARE` to the AArch64 UEFI binary. The build uses the architecture of the selected catalog source. For a local file or direct URL, set `architecture: arm64` in the recipe.
+For arm64 previews, install `qemu-system-aarch64` and AArch64 UEFI firmware. An ISO build also uses QEMU's RAM framebuffer ROM (`vgabios-ramfb.bin`, packaged in `seabios` on Ubuntu). Run `image-factory doctor --architecture arm64`. AArch64 workers can use KVM. Linux x86-64 workers use QEMU software emulation for arm64, which takes longer. If needed, set `IMAGE_FACTORY_ARM_FIRMWARE` to the AArch64 UEFI binary. The build uses the architecture of the selected catalog source. For a local file or direct URL, set `architecture: arm64` in the recipe.
 
 ## Build an image
 
@@ -107,11 +107,34 @@ For a local copy of the Ubuntu 24.04 Server amd64 installation ISO, use `source.
 
 ## Install Windows Server from ISO
 
-Use authorized Windows Server 2022 Standard Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo` and `prlimit` on the build host. The build requires at least 4096 MiB of RAM and a 32 GiB virtual disk. The CLI checks space for the guest disk and staged media before installation. It caps the disposable validation overlay to leave a host disk reserve.
+Use authorized Windows Server Desktop Experience media in English, the matching AMD64 VirtIO driver ISO with QEMU guest agent, and an approved AMD64 Cloudbase-Init MSI. Use media and activation rights for your deployment. Install `isoinfo`, `xorriso`, and `prlimit` on the build host. The build requires at least 4096 MiB of RAM and a 32 GiB virtual disk. The CLI checks space for the guest disk and staged media before installation. It caps the disposable validation overlay to leave a host disk reserve.
 
 For Microsoft Evaluation media, copy the [Evaluation recipe](examples/windows-server-2022-eval.yaml) to `windows.yaml` and enter your VirtIO and Cloudbase-Init paths and SHA-256 checksums. Run `image-factory plan -f windows.yaml` to review the inputs. Run `image-factory build -f windows.yaml` to download and use the catalog ISO. Use a local ISO for licensed Standard media.
 
-Windows Server 2012, 2016, 2019, and 2025 use the same installer template as preview targets. Set the release-specific adapter and catalog source ID, supply the approved ISO checksum as `source.sha256`, and use the matching full GUI edition, WIM index, and VirtIO drivers. For Windows Server 2012, use adapter `windows-server-2012` and source ID `windows-server-2012-eval-amd64`. Supply a VirtIO ISO with `2k12/amd64` drivers and a QEMU guest agent MSI that supports Windows Server 2012, plus a Cloudbase-Init MSI compatible with Windows Server 2012 build 9200.
+The shared template selects drivers by adapter. Use the full GUI edition, the matching WIM index, and an ISO that contains the listed AMD64 driver directories. Windows Server releases other than 2022 are preview targets. For a catalog ISO, supply the approved digest as `source.sha256` when the catalog has no recorded digest.
+
+| Windows Server | Adapter | VirtIO directory |
+| --- | --- | --- |
+| 2012 | `windows-server-2012` | `2k12/amd64` |
+| 2012 R2 | `windows-server-2012-r2` with a local ISO | `2k12R2/amd64` |
+| 2016 | `windows-server-2016` | `2k16/amd64` |
+| 2019 | `windows-server-2019` | `2k19/amd64` |
+| 2022 | `windows-server-2022` | `2k22/amd64` |
+| 2025 | `windows-server-2025` | `2k25/amd64` |
+
+The default `windows.disk_bus: virtio` loads `viostor` for VirtIO Block. Set `windows.disk_bus: virtio-scsi` to use `vioscsi` instead. Both use NetKVM and VirtIO Serial. Set `windows.balloon: true` to install the Balloon driver and service from the same VirtIO ISO. Use the matching disk controller when launching the image.
+
+The template uses the x64 QEMU guest agent MSI from the VirtIO ISO by default. If the bundled installer is missing or incompatible with the target Windows release, supply `windows.guest_agent_msi` with a path under `inputs/windows/` and its SHA-256. Choose a compatible Cloudbase-Init MSI separately.
+
+For Windows Server 2012, use a Cloudbase-Init MSI whose bundled runtime supports Windows 8. The build checks that the installed runtime can load before Sysprep.
+
+Set `windows.firmware: uefi` to install on GPT. Install OVMF on the host, or set `IMAGE_FACTORY_OVMF_CODE` and `IMAGE_FACTORY_OVMF_VARS` to a matching pair. For Secure Boot, also set `windows.secure_boot: true` and use OVMF with Microsoft keys enrolled in the variable store. Use matching firmware and Secure Boot settings when launching the image.
+
+On Windows Server 2025, use `windows.updates` to apply pinned offline updates. Set `os` and `dotnet` to mappings with `path` under `inputs/windows/updates/` and `sha256`. List prerequisite OS checkpoints in `checkpoints` using the same mapping. Supply the exact target OS update revision in `os_revision` and the installed DISM package identity in `dotnet_package`. Use only the checkpoints required by the target cumulative update. The build verifies these values after servicing and on both fresh boots. [Microsoft checkpoint cumulative update guidance](https://learn.microsoft.com/windows/deployment/update/catalog-checkpoint-cumulative-updates)
+
+Connect by RDP with the `cloudadmin` account after Cloudbase-Init completes. Allow RDP from your client through the instance security group. For Nova password retrieval, make the HTTP metadata service reachable from the instance and select an RSA key pair at launch. The image preserves Windows Event Logs for the deployment's retention policy. [Cloudbase-Init metadata services](https://cloudbase-init.readthedocs.io/en/stable/services.html)
+
+For licensed volume-activation media, set `windows.kms_host` to your deployment's KMS hostname and optional port. Cloudbase-Init attempts activation on first boot.
 
 Create a recipe using the structure below. Replace each digest placeholder with the corresponding approved SHA-256. Set `image_index` to the Standard Desktop Experience image index on your ISO. For authorized evaluation media, use `ServerStandardEval` as the edition.
 
@@ -164,7 +187,7 @@ A rebuild creates a new output with pinned source and local package digests. The
 
 ## Troubleshooting
 
-- **KVM unavailable.** Run `image-factory doctor` and check that your account can read and write `/dev/kvm`.
+- **QEMU is using TCG.** Run `image-factory doctor` to see the selected accelerator. For hardware acceleration, the host must expose `/dev/kvm` and the build account needs read and write access.
 - **Checksum mismatch.** Verify the approved digest and fetch the matching disk or DEB again.
 - **SSH or shutdown timeout.** Check the per-run log for QEMU launch, SeaBIOS, loopback forwarding, NoCloud setup, and the finalizer. Allow Packer time to clean up after cancellation.
 - **Low disk space.** Check the checkout filesystem. Move older project artifacts to approved storage before retrying. Keep `work/` and `images/artifacts/` on the same filesystem for atomic release.

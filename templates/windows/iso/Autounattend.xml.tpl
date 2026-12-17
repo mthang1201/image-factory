@@ -18,19 +18,14 @@
       <DiskConfiguration>
         <Disk wcm:action="add">
           <DiskID>0</DiskID><WillWipeDisk>true</WillWipeDisk>
-          <CreatePartitions><CreatePartition wcm:action="add">
-            <Order>1</Order><Type>Primary</Type><Extend>true</Extend>
-          </CreatePartition></CreatePartitions>
-          <ModifyPartitions><ModifyPartition wcm:action="add">
-            <Order>1</Order><PartitionID>1</PartitionID><Active>true</Active>
-            <Format>NTFS</Format><Label>Windows</Label><Letter>C</Letter>
-          </ModifyPartition></ModifyPartitions>
+          <CreatePartitions>@PARTITIONS@</CreatePartitions>
+          <ModifyPartitions>@MODIFY_PARTITIONS@</ModifyPartitions>
         </Disk>
         <WillShowUI>OnError</WillShowUI>
       </DiskConfiguration>
       <ImageInstall><OSImage>
         <InstallFrom><MetaData wcm:action="add"><Key>/IMAGE/INDEX</Key><Value>@INDEX@</Value></MetaData></InstallFrom>
-        <InstallTo><DiskID>0</DiskID><PartitionID>1</PartitionID></InstallTo>
+        <InstallTo><DiskID>0</DiskID><PartitionID>@OS_PARTITION@</PartitionID></InstallTo>
         <WillShowUI>OnError</WillShowUI>
       </OSImage></ImageInstall>
       <UserData><AcceptEula>true</AcceptEula></UserData>
@@ -40,7 +35,7 @@
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <OOBE><HideEULAPage>true</HideEULAPage><HideOnlineAccountScreens>true</HideOnlineAccountScreens><ProtectYourPC>3</ProtectYourPC></OOBE>
       <UserAccounts><AdministratorPassword><Value>@PASSWORD@</Value><PlainText>true</PlainText></AdministratorPassword></UserAccounts>
-      <AutoLogon><Enabled>true</Enabled><Username>Administrator</Username><LogonCount>2</LogonCount>
+      <AutoLogon><Enabled>true</Enabled><Username>Administrator</Username><LogonCount>@LOGON_COUNT@</LogonCount>
         <Password><Value>@PASSWORD@</Value><PlainText>true</PlainText></Password>
       </AutoLogon>
       <FirstLogonCommands><SynchronousCommand wcm:action="add">

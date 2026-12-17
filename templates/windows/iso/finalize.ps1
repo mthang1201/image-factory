@@ -55,19 +55,57 @@ try {
     $setupScripts = Join-Path $env:windir 'Setup\Scripts'
     if (Test-Path "$setupScripts\Unattend.xml") { Remove-Item "$setupScripts\Unattend.xml" -Force }
 
+    # Remove build-time caches and logs before generalization. Keep cleanup
+    # best-effort: some files may be held open by Windows services.
+    Write-FinalizerLog 'Cleaning Windows temporary files and update download cache'
+    $cleanupPaths = @(
+        (Join-Path $env:windir 'Temp'),
+        (Join-Path $env:windir 'SoftwareDistribution\Download'),
+        (Join-Path $env:windir 'Prefetch'),
+        (Join-Path $env:APPDATA 'Microsoft\Windows\Recent'),
+        (Join-Path $env:windir 'Panther'),
+        (Join-Path $env:windir 'System32\Sysprep\Panther')
+    )
+    foreach ($path in $cleanupPaths) {
+        if (Test-Path -LiteralPath $path) {
+            Get-ChildItem -LiteralPath $path -Force -ErrorAction SilentlyContinue |
+                Where-Object FullName -NE $PSScriptRoot |
+                Remove-Item -Force -Recurse -ErrorAction SilentlyContinue
+        }
+    }
+
     Unregister-ScheduledTask -TaskName ImageFactoryFinalize -Confirm:$false
-    Set-Service cloudbase-init -StartupType Automatic
-    New-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\cloudbase-init' -Name DelayedAutoStart `
-        -Value 1 -PropertyType DWord -Force | Out-Null
     $answer = Join-Path $env:ProgramFiles 'Cloudbase Solutions\Cloudbase-Init\conf\Unattend.xml'
     [xml]$configuration = Get-Content $answer -Raw
     if ($configuration.SelectNodes("//*[local-name()='Password' or local-name()='AdministratorPassword']").Count) {
         throw 'The Sysprep answer file contains credentials'
     }
+    # Keep the service disabled until the vendor's specialize command has completed.
+    # Otherwise it can reboot Windows while the specialize command is still running.
+    $namespaces = New-Object System.Xml.XmlNamespaceManager -ArgumentList (,$configuration.NameTable)
+    $namespaces.AddNamespace('u', $configuration.DocumentElement.NamespaceURI)
+    $commands = $configuration.SelectNodes(
+        "/u:unattend/u:settings[@pass='specialize']/u:component[@name='Microsoft-Windows-Deployment']/u:RunSynchronous/u:RunSynchronousCommand",
+        $namespaces
+    )
+    if ($commands.Count -ne 1 -or $commands[0].Path -notlike '*cloudbase-init-unattend.conf*') {
+        throw 'The Sysprep answer file is missing the expected Cloudbase-Init specialize command'
+    }
+    $startService = $commands[0].CloneNode($true)
+    $startService.Order = '2'
+    $startService.Description = 'Enable the Cloudbase-Init service after specialize'
+    $startService.Path = 'cmd.exe /c "sc.exe config cloudbase-init start= delayed-auto && exit 1 || exit 3"'
+    $startService.WillReboot = 'OnRequest'
+    $commands[0].ParentNode.AppendChild($startService) | Out-Null
     # Keep the switch argument free of spaces for Sysprep's command-line parser.
     $localAnswer = Join-Path $env:windir 'System32\Sysprep\ImageFactory-Unattend.xml'
-    Copy-Item -LiteralPath $answer -Destination $localAnswer -Force
+    $configuration.Save($localAnswer)
     Remove-Item -LiteralPath $PSScriptRoot -Force -Recurse
+    try {
+        Optimize-Volume -DriveLetter C -ReTrim -ErrorAction Stop
+    } catch {
+        Write-FinalizerLog 'Guest storage did not complete retrim'
+    }
     if ($legacy) {
         & net.exe user $admin.Name /active:no | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not disable the built-in Administrator account' }

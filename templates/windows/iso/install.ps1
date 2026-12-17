@@ -5,7 +5,8 @@ if ($media.Count -ne 1 -or -not $media[0].DriveLetter) {
     throw 'The approved provisioning CD is not mounted'
 }
 New-Item -ItemType Directory -Path $root -Force | Out-Null
-$payload = Join-Path ($media[0].DriveLetter + ':\') 'payload\*'
+$mediaRoot = $media[0].DriveLetter + ':\'
+$payload = Join-Path $mediaRoot 'payload\*'
 Copy-Item -Path $payload -Destination $root
 
 $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -13,6 +14,17 @@ $settings = Get-Content "$root\settings.json" -Raw | ConvertFrom-Json
 if ($os.CurrentBuildNumber -ne $settings.build_number -or $os.EditionID -ne $settings.edition -or
     $os.InstallationType -ne 'Server') {
     throw 'Installation media must match the selected Windows Server build and Desktop Experience edition.'
+}
+
+if ($settings.balloon) {
+    $balloonDir = Join-Path $env:ProgramFiles 'VirtIO Balloon'
+    New-Item -ItemType Directory -Path $balloonDir -Force | Out-Null
+    $balloon = Join-Path $balloonDir 'blnsvr.exe'
+    Copy-Item -LiteralPath (Join-Path $mediaRoot 'drivers\balloon\blnsvr.exe') -Destination $balloon
+    $result = Start-Process -FilePath $balloon -ArgumentList '-i' -Wait -PassThru
+    if ($result.ExitCode -ne 0 -or -not (Get-Service BalloonService -ErrorAction SilentlyContinue)) {
+        throw 'VirtIO Balloon service installation failed'
+    }
 }
 
 $inventory = [ordered]@{}

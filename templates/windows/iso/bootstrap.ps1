@@ -1,8 +1,10 @@
 $ErrorActionPreference = 'Stop'
 
 $settings = Get-Content "$PSScriptRoot\payload\settings.json" -Raw | ConvertFrom-Json
-$legacy = $settings.build_number -eq '9200'
-foreach ($driver in @('network', 'serial')) {
+$legacy = $settings.build_number -in @('9200', '9600')
+$drivers = @('network', 'serial')
+if ($settings.balloon) { $drivers += 'balloon' }
+foreach ($driver in $drivers) {
     if ($legacy) {
         foreach ($inf in Get-ChildItem "$PSScriptRoot\drivers\$driver\*.inf") {
             & pnputil.exe -i -a $inf.FullName

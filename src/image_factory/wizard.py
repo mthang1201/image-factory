@@ -353,8 +353,8 @@ class Setup:
                      "VirtIO and Cloudbase-Init paths and checksums."]
             if not entry.sha256:
                 lines.append("Set source.sha256 to the approved ISO checksum.")
-            if entry.adapter == "windows-server-2012":
-                lines.append("Use 2k12/amd64 VirtIO drivers and guest agents compatible with build 9200.")
+            build_number, driver_release = WINDOWS_RELEASES[entry.adapter]
+            lines.append(f"Use {driver_release}/amd64 VirtIO drivers and guest agents compatible with build {build_number}.")
             lines.append("Start the build with image-factory build -f windows.yaml.")
             self.show_notice("\n".join(lines))
             return

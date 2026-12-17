@@ -23,12 +23,25 @@ from .config import (ARTIFACT_DIR, DISK_SUFFIXES, CatalogSource, LocalSource, OU
                      WINDOWS, WINDOWS_RELEASES, check_url, download_releases, linux_installer)
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
-from .windows import boot_windows, prepare_windows
+from .windows import boot_windows, prepare_windows, windows_cpu
 
 
 GIB = 1024**3
 WINDOWS_DISK_RESERVE = 6 * GIB
 WINDOWS_OVERLAY_MIN = GIB
+
+
+def windows_ovmf(secure_boot):
+    code = "OVMF_CODE_4M.ms.fd" if secure_boot else "OVMF_CODE_4M.fd"
+    variables = "OVMF_VARS_4M.ms.fd" if secure_boot else "OVMF_VARS_4M.fd"
+    defaults = ("OVMF_CODE", "OVMF_VARS")
+    paths = [Path(os.environ.get(f"IMAGE_FACTORY_{label}", f"/usr/share/OVMF/{filename}")).resolve()
+             for label, filename in zip(defaults, (code, variables))]
+    if any(not path.is_file() or any(c in str(path) for c in ",\r\n") for path in paths):
+        raise ValueError("Install matching OVMF firmware or set IMAGE_FACTORY_OVMF_CODE and IMAGE_FACTORY_OVMF_VARS")
+    return dict(zip(("efi_firmware_code", "efi_firmware_vars"), map(str, paths)))
+
+
 def doctor(architecture="amd64"):
     if architecture not in {"amd64", "arm64"}:
         raise ValueError("Choose amd64 or arm64")
@@ -40,7 +53,7 @@ def doctor(architecture="amd64"):
     qemu = f"qemu-system-{host_arch}"
     commands = ("packer", qemu, "qemu-img", "genisoimage", "ssh", "ssh-keygen", "curl")
     if platform.system() != "Linux" or hardware_arch not in allowed_hosts:
-        requirement = "Linux AArch64 or x86_64" if arm else "Linux x86_64 with KVM"
+        requirement = "Linux AArch64 or x86_64" if arm else "Linux x86_64"
         raise ValueError(f"{architecture} builds require {requirement}.")
     if os.geteuid() == 0:
         raise ValueError("Run as the dedicated non-root build account")
@@ -52,6 +65,8 @@ def doctor(architecture="amd64"):
             with open("/dev/kvm", "r+b", buffering=0) as device:
                 if fcntl.ioctl(device, 0xAE00) != 12:
                     raise ValueError("Unsupported KVM API")
+        except (FileNotFoundError, PermissionError):
+            accelerator = "tcg"
         except OSError as error:
             raise ValueError(f"KVM unavailable: {error}") from error
     tools = {tool: subprocess.check_output(
@@ -103,6 +118,8 @@ def windows_build_space(root, plan):
     settings = plan.recipe.windows
     files = [settings.cloudbase_init_msi.path,
              *(item.path for item in plan.local_packages)]
+    if settings.guest_agent_msi:
+        files.append(settings.guest_agent_msi.path)
     # The staged payload and its copy in the seed CD can coexist.
     if "path" in plan.source:
         media_bytes = (root / plan.source["path"]).stat().st_size
@@ -110,6 +127,9 @@ def windows_build_space(root, plan):
         media_bytes = 2 * plan.source["download_bytes"]
     media_bytes += 2 * sum((root / path).stat().st_size
                            for path in [*files, settings.virtio_iso.path])
+    if settings.updates:
+        # Packer also copies the staged seed tree while generating its ISO.
+        media_bytes += 3 * sum((root / item.path).stat().st_size for item in settings.updates.media)
     return plan.recipe.build.disk_size_gib * GIB + media_bytes + WINDOWS_DISK_RESERVE
 
 
@@ -403,12 +423,17 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "image-factory",
                         "-f", work / "build_key"], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PACKER_LOG", "PKR_VAR_"))}
-    env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(scratch))
-    stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
-    for command in ("validate", "build"):
-        color = ["-color=false"] if command == "build" else []
-        stream(["packer", command, *color, f"-var-file={var_file}", str(template)],
-               log, env=env, cwd=scratch, inventory=inventory, secret=guest_vars.get("winrm_password"))
+    # Packer uses TMPDIR for Unix sockets and the generated provisioning ISO.
+    # Keep the socket path short and the ISO on the preflighted filesystem.
+    with tempfile.TemporaryDirectory(prefix="if-pkr-", dir="/tmp") as temporary:
+        alias = Path(temporary) / "tmp"
+        alias.symlink_to(scratch, target_is_directory=True)
+        env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(alias))
+        stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
+        for command in ("validate", "build"):
+            color = ["-color=false"] if command == "build" else []
+            stream(["packer", command, *color, f"-var-file={var_file}", str(template)],
+                   log, env=env, cwd=scratch, inventory=inventory, secret=guest_vars.get("winrm_password"))
     manifest = json.loads((work / "packer-manifest.json").read_text())
     files = [Path(entry["name"]).resolve() for build in manifest["builds"] for entry in build["files"]]
     disk = work / "disk" / f"image.{packer_format}"
@@ -452,8 +477,8 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
         options = {
             "boot_guest": partial(boot_windows, template=template_directory(root, WINDOWS, "iso"),
                                   settings=windows, disk_reserve=WINDOWS_DISK_RESERVE,
-                                  overlay_min=WINDOWS_OVERLAY_MIN),
-            "identity_fields": ("hostname", "machine_sid"),
+                                  overlay_min=WINDOWS_OVERLAY_MIN, accelerator=accelerator),
+            "identity_fields": ("instance_id", "hostname", "machine_sid"),
         }
     elif adapter:
         distro, release = adapter.rsplit("-", 1)
@@ -471,14 +496,25 @@ def run_build(root, plan):
     host = doctor(architecture) if architecture == "arm64" else doctor()
     accelerator = host.get("accelerator", "kvm")
     if accelerator == "tcg":
-        report("Using QEMU software emulation for arm64")
+        report(f"Using QEMU software emulation (TCG) for {architecture}")
     recipe = plan.recipe
     disk_format = recipe.output.disk_format
     disk_size = recipe.build.disk_size_gib * GIB
     firmware = host["tools"]["firmware"]["path"]
     template = template_directory(root, recipe.adapter, plan.source["kind"])
-    windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus, "memory_mb": recipe.build.memory_mb,
-               "build_number": WINDOWS_RELEASES[recipe.adapter][0]} if recipe.windows else None
+    windows = None
+    if recipe.windows:
+        windows = {"edition": recipe.windows.edition, "cpus": recipe.build.cpus,
+                   "memory_mb": recipe.build.memory_mb, "build_number": WINDOWS_RELEASES[recipe.adapter][0],
+                   "disk_bus": recipe.windows.disk_bus, "balloon": recipe.windows.balloon,
+                   "firmware": recipe.windows.firmware, "secure_boot": recipe.windows.secure_boot,
+                   "disk_size_gib": recipe.build.disk_size_gib, "guest_checks": True}
+        if recipe.windows.firmware == "uefi":
+            windows.update(windows_ovmf(recipe.windows.secure_boot))
+            for key in ("efi_firmware_code", "efi_firmware_vars"):
+                host["tools"][key] = {"path": windows[key], "sha256": sha256(windows[key])}
+        if recipe.windows.updates:
+            windows["updates"] = recipe.windows.updates.model_dump(include={"os_revision", "dotnet_package"})
     if any(character in str(root) for character in ",\r\n"):
         raise ValueError("Project path must not contain commas or line breaks")
     with cancellation(), lock(root):
@@ -510,6 +546,12 @@ def run_build(root, plan):
                 report("Preparing guest configuration and packages")
                 if windows:
                     guest_vars = prepare_windows(root, template, scratch, plan)
+                    guest_vars.update(accelerator=accelerator,
+                                      cpu_model=windows_cpu(accelerator, windows["build_number"]))
+                    if windows["firmware"] == "uefi":
+                        guest_vars.update(firmware="", secure_boot=windows["secure_boot"],
+                                          efi_firmware_code=windows["efi_firmware_code"],
+                                          efi_firmware_vars=windows["efi_firmware_vars"])
                 else:
                     distro, release = recipe.adapter.rsplit("-", 1)
                     rpm = recipe.adapter in RPM_DISTROS
@@ -574,7 +616,8 @@ def run_build(root, plan):
                 destination = destination.with_stem(f"{destination.stem}-{build_id[:8]}")
             write_json(work / "manifest.json", {
                 "schema_version": 1, "build_id": build_id, "started_at": started,
-                "finished_at": finished, "host": host, "disk_model": "virtio",
+                "finished_at": finished, "host": host,
+                "disk_model": windows["disk_bus"] if windows else "virtio",
                 "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
                 "template_files": {str(file.relative_to(template_base)): sha256(file)
                                    for file in template_files},

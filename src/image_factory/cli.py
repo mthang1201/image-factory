@@ -76,7 +76,7 @@ def emit(value):
 @app.command()
 @command
 def doctor(architecture: Annotated[str, typer.Option(help="amd64 or arm64")] = "amd64"):
-    """Check KVM, prerequisites, and resources for a default build."""
+    """Check QEMU acceleration, prerequisites, and resources for a default build."""
     host = check_host(architecture)
     resources(root(), 2, 1536, 8)
     emit(host)
