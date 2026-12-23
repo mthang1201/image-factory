@@ -6,7 +6,7 @@ import fcntl
 import json
 from pathlib import Path
 
-from .config import ARTIFACT_DIR, DISK_FORMATS
+from .config import ARTIFACT_DIR, DISK_FORMATS, LEGACY_ARTIFACT_DIR, TEMP_DIR
 
 
 def timestamp():
@@ -28,7 +28,7 @@ def directory(path):
 
 @contextmanager
 def lock(root):
-    path = directory(root / "work") / "build.lock"
+    path = directory(root / TEMP_DIR) / "build.lock"
     if path.is_symlink():
         raise ValueError(f"Lock must not use a symlink: {path}")
     with path.open("a") as handle:
@@ -50,7 +50,8 @@ def artifact_name(recipe, finished=None, *, architecture="amd64"):
 
 
 def is_flat_artifact(path):
-    return path.parent.parts[-2:] == Path(ARTIFACT_DIR).parts
+    return (path.parent.parts[-2:] == Path(LEGACY_ARTIFACT_DIR).parts
+            or (path.parent.name == ARTIFACT_DIR and (path.parent / ".records" / path.name).is_dir()))
 
 
 def record_directory(path):
@@ -105,7 +106,7 @@ def released_image(path, *, require_validated=False):
 
 def output_path(root, reference):
     path = root / Path(reference)
-    flat = path.parent == root / ARTIFACT_DIR and path.is_file()
-    if (not flat and not path.is_relative_to(root / "outputs")) or path.resolve(strict=True) != path:
-        raise ValueError(f"Choose a completed image under {ARTIFACT_DIR}/ or outputs/")
+    legacy_flat = path.parent == root / LEGACY_ARTIFACT_DIR and path.is_file()
+    if (not legacy_flat and not path.is_relative_to(root / ARTIFACT_DIR)) or path.resolve(strict=True) != path:
+        raise ValueError(f"Choose a completed image under {ARTIFACT_DIR}/")
     return path

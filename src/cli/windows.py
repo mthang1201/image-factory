@@ -35,7 +35,10 @@ def extract_virtio(iso, seed, inputs, driver_release="2k22", disk_bus="virtio", 
     if balloon:
         drivers["balloon"] = "balloon"
     for source, target in drivers.items():
-        destination = seed / "drivers" / target
+        if target == "storage" and driver_release in {"2k12", "2k12r2"}:
+            destination = seed / "$WinPEDriver$"
+        else:
+            destination = seed / "drivers" / target
         destination.mkdir(parents=True)
         prefix = f"/{source}/{driver_release}/amd64/"
         files = []
@@ -105,6 +108,12 @@ def prepare_windows(root, template, scratch, plan):
     }))
     password = "Aa1!" + secrets.token_hex(32)
     answer = (template / "Autounattend.xml.tpl").read_text()
+    # Older Setup treats missing paths as fatal and discovers the boot driver
+    # in $WinPEDriver$ at the root of the provisioning CD instead.
+    driver_paths = "" if driver_release in {"2k12", "2k12r2"} else (
+        template / "WinPE-DriverPaths.xml.tpl"
+    ).read_text()
+    answer = answer.replace("@WINPE_DRIVER_PATHS@", driver_paths)
     if settings.firmware == "uefi":
         msr_size = 128 if int(build_number) < 14393 else 16
         partitions = f"""

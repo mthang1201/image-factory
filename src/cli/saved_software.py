@@ -8,7 +8,7 @@ from pydantic import Field, TypeAdapter
 import yaml
 
 from .artifacts import directory
-from .config import Customization, Slug, load_yaml
+from .config import Customization, Slug, TEMP_DIR, load_yaml
 
 
 class SavedSoftware(Customization):
@@ -41,7 +41,8 @@ def load_preset(project, adapter, name):
 def save_preset(project, adapter, name, software):
     path = preset_file(project, adapter, name)
     directory(path.parent)
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as pending:
+    scratch = directory(project / TEMP_DIR)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=scratch, delete=False) as pending:
         temporary = Path(pending.name)
         try:
             yaml.safe_dump(software.model_dump(exclude_defaults=True), pending, sort_keys=False)

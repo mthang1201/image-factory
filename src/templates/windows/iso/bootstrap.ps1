@@ -1,10 +1,30 @@
 $ErrorActionPreference = 'Stop'
 
+function Write-BootstrapLog([string]$Message) {
+    $port = New-Object System.IO.Ports.SerialPort -ArgumentList 'COM1', 115200, 'None', 8, 'One'
+    try {
+        $port.WriteTimeout = 3000
+        $port.Open()
+        $port.WriteLine("IMAGE_FACTORY_BOOTSTRAP $Message")
+    } catch {
+        Write-Output $Message
+    } finally {
+        $port.Dispose()
+    }
+}
+
+trap {
+    Write-BootstrapLog "Failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+    break
+}
+
+Write-BootstrapLog 'First logon started'
 $settings = Get-Content "$PSScriptRoot\payload\settings.json" -Raw | ConvertFrom-Json
 $legacy = $settings.build_number -in @('9200', '9600')
 $drivers = @('network', 'serial')
 if ($settings.balloon) { $drivers += 'balloon' }
 foreach ($driver in $drivers) {
+    Write-BootstrapLog "Installing VirtIO $driver"
     if ($legacy) {
         foreach ($inf in Get-ChildItem "$PSScriptRoot\drivers\$driver\*.inf") {
             & pnputil.exe -i -a $inf.FullName
@@ -20,6 +40,7 @@ foreach ($driver in $drivers) {
     }
 }
 
+Write-BootstrapLog 'Starting temporary WinRM HTTPS listener'
 Set-Service WinRM -StartupType Automatic
 Start-Service WinRM
 if ($legacy) {
@@ -65,3 +86,4 @@ Set-Item WSMan:\localhost\Service\Auth\Basic -Value $false
 Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value $false
 New-NetFirewallRule -Name 'ImageFactoryWinRM' -DisplayName 'Temporary Image Factory WinRM' `
     -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow | Out-Null
+Write-BootstrapLog 'Temporary WinRM HTTPS listener is ready'

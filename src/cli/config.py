@@ -31,9 +31,22 @@ DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
 DiskOutput = Literal[DiskFormat, "img"]
 DISK_FORMATS = get_args(DiskFormat)
 DISK_SUFFIXES = tuple(f".{kind}" for kind in get_args(DiskOutput))
-IMAGE_SETTINGS = "images/settings.yaml"
-ARTIFACT_DIR = "images/artifacts"
-OUTPUT_DIRS = (ARTIFACT_DIR, "outputs")
+IMAGE_INPUT_DIR = "inputs/images"
+IMAGE_SOURCES_DIR = f"{IMAGE_INPUT_DIR}/sources"
+IMAGE_SETTINGS = f"{IMAGE_INPUT_DIR}/settings.yaml"
+COMPONENTS_DIR = "src/components"
+TEMPLATES_DIR = "src/templates"
+LINUX_IMAGE_DIR = f"{IMAGE_INPUT_DIR}/linux"
+WINDOWS_IMAGE_DIR = f"{IMAGE_INPUT_DIR}/windows"
+LEGACY_WINDOWS_IMAGE_DIR = "inputs/windows"
+WINDOWS_MEDIA_DIRS = (WINDOWS_IMAGE_DIR, LEGACY_WINDOWS_IMAGE_DIR)
+ARTIFACT_DIR = "outputs"
+LEGACY_ARTIFACT_DIR = "images/artifacts"
+OUTPUT_DIRS = (ARTIFACT_DIR, LEGACY_ARTIFACT_DIR)
+TEMP_DIR = "tmp"
+CACHE_DIR = f"{TEMP_DIR}/cache"
+PACKAGES_DIR = "inputs/packages"
+HOST_PACKAGES_DIR = f"{PACKAGES_DIR}/host"
 SourceKind = Literal["disk", "iso"]
 SourceFormat = Literal[DiskFormat, "iso"]
 Architecture = Literal["amd64", "arm64"]
@@ -165,13 +178,37 @@ class Recipe(StrictModel):
     source: Annotated[CatalogSource | LocalSource | URLSource, Field(discriminator="type")]
     adapter: Adapter
     architecture: Architecture | None = None
-    profile: Slug | None = None
     customization: Customization = Field(default_factory=Customization)
     build: Resources = Field(default_factory=Resources)
     output: Output = Field(default_factory=Output)
     validation: Validation = Field(default_factory=Validation)
     windows: WindowsOptions | None = None
     resolved: "Resolution | None" = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def expand_legacy_profile(cls, data):
+        if not isinstance(data, dict) or "profile" not in data:
+            return data
+        recipe = data.copy()
+        profile = recipe.pop("profile")
+        if profile is None:
+            return recipe
+        adapters = {
+            "cloud-base": ("ubuntu-24.04", "centos-stream-9", "rocky-linux-9"),
+            "custom": ("ubuntu-24.04",),
+            "developer": ("ubuntu-24.04",),
+            "windows-base": WINDOWS_RELEASES,
+        }
+        if not isinstance(profile, str) or recipe.get("adapter") not in adapters.get(profile, ()):
+            raise ValueError("Replace the retired profile with customization.components and customization.packages")
+        if profile == "developer":
+            customization = recipe.get("customization", {})
+            if isinstance(customization, dict) and isinstance(customization.get("packages", []), list):
+                recipe["customization"] = {
+                    **customization, "packages": ["git", "python3", *customization.get("packages", [])],
+                }
+        return recipe
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -188,8 +225,18 @@ class Resolution(StrictModel):
     firmware: Firmware = "bios"
     adapter_version: Literal[1] = 1
     components: dict[Slug, StrictInt]
-    profile_version: StrictInt | None = None
     packages: list[Package]
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_legacy_profile_version(cls, data):
+        if not isinstance(data, dict) or "profile_version" not in data:
+            return data
+        resolution = data.copy()
+        version = resolution.pop("profile_version")
+        if version is not None and (type(version) is not int or version != 1):
+            raise ValueError("Saved recipe uses an unsupported legacy profile version")
+        return resolution
 
 
 class CatalogEntry(StrictModel):
@@ -262,6 +309,23 @@ class ReleaseDownloads(StrictModel):
     build_images: dict[Slug, CatalogEntry] = Field(default_factory=dict, exclude=True)
 
 
+@dataclass(frozen=True)
+class ReleaseImage:
+    distribution: str
+    version: str
+    kind: SourceKind
+    architecture: DownloadArchitecture
+    image: ImageDownload | WindowsEvaluationIso
+
+    @property
+    def identifier(self):
+        return f"{self.distribution}/{self.version}/{self.kind}/{self.architecture}"
+
+    @property
+    def source_key(self):
+        return self.kind, self.architecture, str(self.image.url), self.image.sha256
+
+
 class Component(StrictModel):
     id: Slug
     title: str | None = None
@@ -277,17 +341,12 @@ class Component(StrictModel):
         return self.packages
 
 
-class Profile(Component):
-    components: list[Slug] = Field(default_factory=list)
-
-
 @dataclass
 class Plan:
     recipe: Recipe
     source: dict
     packages: list[str]
     components: dict[str, int]
-    profile_version: int | None
     local_packages: list[LocalPackage]
 
     def document(self):
@@ -296,15 +355,22 @@ class Plan:
             "source": self.source,
             "packages": self.packages,
             "components": self.components,
-            "profile_version": self.profile_version,
             "local_packages": [item.model_dump(exclude_none=True) for item in self.local_packages],
         }
 
 
 def download_releases(root):
-    directory = root / "images" / "sources"
+    directory = root / IMAGE_SOURCES_DIR
     for path in sorted(directory.glob("*/*.yaml")):
         yield path, ReleaseDownloads.model_validate(load_yaml(path))
+
+
+def release_images(root):
+    for path, release in download_releases(root):
+        for architecture, image in release.iso.items():
+            yield ReleaseImage(path.parent.name, path.stem, "iso", architecture, image)
+        for architecture, image in release.cloud.items():
+            yield ReleaseImage(path.parent.name, path.stem, "disk", architecture, image)
 
 
 def catalog(root):
@@ -330,7 +396,7 @@ def presets(directory, schema):
 
 def lookup(entries, identifier, label):
     if identifier not in entries:
-        raise ValueError(f"Unknown {label} {identifier!r}. Run image-factory list {label}s.")
+        raise ValueError(f"Unknown {label} {identifier!r}")
     return entries[identifier]
 
 
@@ -343,6 +409,15 @@ def check_url(url, allowed):
         raise ValueError("Use a direct HTTPS URL on an approved catalog host without credentials, query, or fragment")
 
 
+def catalog_source_digest(entry, source):
+    if source.sha256 and entry.sha256 and source.sha256 != entry.sha256:
+        raise ValueError("Catalog source checksum changed. Review the catalog entry before rebuilding.")
+    digest = entry.sha256 or source.sha256
+    if digest is None:
+        raise ValueError("An approved SHA-256 is required for this Windows Evaluation ISO")
+    return digest
+
+
 def input_path(root, reference, allowed, suffixes):
     path = Path(reference)
     if ".." in path.parts or not path.name:
@@ -352,11 +427,18 @@ def input_path(root, reference, allowed, suffixes):
         relative = path.relative_to(root)
     except ValueError:
         raise ValueError("Input must be inside the project workspace") from None
+    if WINDOWS_IMAGE_DIR in allowed and relative.is_relative_to(LEGACY_WINDOWS_IMAGE_DIR) and not path.exists():
+        relative = Path(WINDOWS_IMAGE_DIR) / relative.relative_to(LEGACY_WINDOWS_IMAGE_DIR)
+        path = root / relative
     if not any(relative.is_relative_to(parent) for parent in allowed):
         raise ValueError(f"Input must be under {', '.join(allowed)}")
     if path.resolve(strict=True) != path or not path.is_file() or path.suffix.lower() not in suffixes:
         raise ValueError(f"Expected a regular input file without symlinks: {reference!r}")
     return path
+
+
+def install_iso_dirs(adapter):
+    return (IMAGE_INPUT_DIR, *WINDOWS_MEDIA_DIRS) if adapter in WINDOWS_RELEASES else (IMAGE_INPUT_DIR,)
 
 
 def linux_installer(adapter):
@@ -376,10 +458,7 @@ def resolve(root, recipe):
                 "adapter": recipe.adapter, "adapter_version": 1}
     if isinstance(source, CatalogSource):
         entry = lookup(reviewed.images, source.id, "image")
-        if source.sha256 and entry.sha256 and source.sha256 != entry.sha256:
-            raise ValueError("Catalog source checksum changed. Review the catalog entry before rebuilding.")
-        if entry.sha256 is None and source.sha256 is None:
-            raise ValueError("Set source.sha256 to the approved SHA-256 for this Windows Evaluation ISO")
+        digest = catalog_source_digest(entry, source)
         if entry.adapter != recipe.adapter:
             raise ValueError("Catalog image is incompatible with the recipe adapter")
         if recipe.architecture and recipe.architecture != entry.architecture:
@@ -390,15 +469,15 @@ def resolve(root, recipe):
         if entry.firmware != ("uefi" if entry.architecture == "arm64" else "bios"):
             raise ValueError("Catalog firmware is incompatible with the image architecture")
         metadata.update(entry.model_dump(exclude={"title", "description"}, exclude_none=True),
-                        id=source.id, sha256=entry.sha256 or source.sha256)
+                        id=source.id, sha256=digest)
     elif isinstance(source, URLSource):
         check_url(source.url, reviewed.allowed_https_hosts)
         metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
     else:
         if source.kind == "iso":
-            path = input_path(root, source.path, ("inputs/images",), (".iso",))
+            path = input_path(root, source.path, install_iso_dirs(recipe.adapter), (".iso",))
         else:
-            path = input_path(root, source.path, ("inputs/images", *OUTPUT_DIRS), DISK_SUFFIXES)
+            path = input_path(root, source.path, (IMAGE_INPUT_DIR, *OUTPUT_DIRS), DISK_SUFFIXES)
         if any(path.is_relative_to(root / folder) for folder in OUTPUT_DIRS):
             from .artifacts import output_path, released_image
             manifest, image = released_image(output_path(root, path), require_validated=True)
@@ -446,14 +525,16 @@ def resolve(root, recipe):
                               (recipe.windows.cloudbase_init_msi, ".msi"),
                               (recipe.windows.guest_agent_msi, ".msi")):
             if media is not None:
-                media.path = input_path(root, media.path, ("inputs/windows",), (suffix,)).relative_to(root).as_posix()
+                media.path = input_path(root, media.path, WINDOWS_MEDIA_DIRS, (suffix,)).relative_to(root).as_posix()
         updates = recipe.windows.updates
         if updates:
             if recipe.adapter != "windows-server-2025":
                 raise ValueError("Pinned Windows updates require the Windows Server 2025 adapter")
             names = set()
             for media in updates.media:
-                path = input_path(root, media.path, ("inputs/windows/updates",), (".msu",))
+                path = input_path(root, media.path, WINDOWS_MEDIA_DIRS, (".msu",))
+                if not any(path.is_relative_to(root / folder / "updates") for folder in WINDOWS_MEDIA_DIRS):
+                    raise ValueError(f"Place Windows updates under {WINDOWS_IMAGE_DIR}/updates")
                 if not re.fullmatch(r"[a-zA-Z0-9_.-]+", path.name) or path.name.casefold() in names:
                     raise ValueError("Windows update files require distinct MSU filenames without spaces")
                 names.add(path.name.casefold())
@@ -467,16 +548,10 @@ def resolve(root, recipe):
         if metadata.get("sha256") is None:
             raise ValueError("Specify the approved SHA-256 checksum for installation media")
 
-    profile = None
-    if recipe.profile:
-        profile = lookup(presets(root / "profiles", Profile), recipe.profile, "profile")
-        if recipe.adapter not in profile.supported_adapters:
-            raise ValueError(f"Profile {profile.id} does not support {recipe.adapter}")
     family = "windows" if windows else "linux"
-    components = presets(root / "components" / family, Component)
+    components = presets(root / COMPONENTS_DIR / family, Component)
     required = WINDOWS_COMPONENTS if windows else MANDATORY
-    selected = dict.fromkeys(required + (profile.components if profile else [])
-                             + recipe.customization.components)
+    selected = dict.fromkeys(required + recipe.customization.components)
     packages = []
     for identifier in selected:
         component = lookup(components, identifier, "component")
@@ -484,8 +559,6 @@ def resolve(root, recipe):
             raise ValueError(f"Component {identifier} does not support {recipe.adapter}")
         packages.extend(component.packages_for(recipe.adapter))
         selected[identifier] = component.version
-    if profile:
-        packages.extend(profile.packages_for(recipe.adapter))
     packages.extend(recipe.customization.packages)
     merged = {}
     for package in packages:
@@ -505,7 +578,9 @@ def resolve(root, recipe):
         if windows and not item.sha256:
             raise ValueError("Each Windows MSI requires an approved SHA-256 checksum")
         suffix = ".msi" if windows else ".rpm" if rpm else ".deb"
-        path = input_path(root, item.path, ("inputs/packages",), (suffix,))
+        path = input_path(root, item.path, (PACKAGES_DIR,), (suffix,))
+        if path.is_relative_to(root / HOST_PACKAGES_DIR):
+            raise ValueError(f"Use {PACKAGES_DIR}/guest/ for packages installed in the image")
         ref = path.relative_to(root).as_posix()
         if ref in local and local[ref].sha256 != item.sha256:
             raise ValueError(f"Conflicting checksums for {ref}")
@@ -513,12 +588,10 @@ def resolve(root, recipe):
     if recipe.resolved and (
         recipe.resolved.components != selected
         or recipe.resolved.packages != list(merged.values())
-        or recipe.resolved.profile_version != (profile.version if profile else None)
         or recipe.resolved.source_sha256 != metadata["sha256"]
         or metadata.get("format", recipe.resolved.source_format) != recipe.resolved.source_format
         or recipe.resolved.architecture != metadata["architecture"]
         or recipe.resolved.firmware != metadata["firmware"]
     ):
         raise ValueError("Saved recipe inputs differ from its resolved build. Review the updated definitions.")
-    return Plan(recipe, metadata, list(merged.values()), selected,
-                profile.version if profile else None, list(local.values()))
+    return Plan(recipe, metadata, list(merged.values()), selected, list(local.values()))

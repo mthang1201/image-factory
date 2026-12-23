@@ -1,23 +1,24 @@
 """Interactive Linux build setup."""
 
+import asyncio
 from pathlib import PurePosixPath
-import subprocess
 
 from prompt_toolkit.application import get_app_session
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from pydantic import TypeAdapter
 import questionary
+from questionary.prompts.common import InquirerControl
 import typer
 import yaml
 
 from .artifacts import artifact_name
 from .config import (
-    ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, MANDATORY, RPM_DISTROS, WINDOWS_RELEASES,
-    Component, Digest, Package, Recipe, Slug,
-    catalog, check_url, download_releases, input_path, presets, resolve,
+    ARTIFACT_DIR, COMPONENTS_DIR, DISK_SUFFIXES, HOST_PACKAGES_DIR, IMAGE_SETTINGS, LINUX_IMAGE_DIR, MANDATORY, PACKAGES_DIR,
+    RPM_DISTROS, WINDOWS_RELEASES, Component, Digest, Package, Recipe, Slug,
+    catalog, check_url, download_releases, input_path, presets, release_images, resolve,
 )
 from .discovery import discover, local_images, previous_images
-from .engine import download_original
+from .download_queue import download_queue
 from .saved_software import SavedSoftware, load_preset, preset_names, save_preset
 
 
@@ -68,12 +69,29 @@ def field(label, value="", hint="Esc Back", validate=None, *, inline_hint=False)
                             validate=validate, style=STYLE)
 
 
-def checklist(label, items, selected):
+def checklist(label, items, selected, *, action="Save", enter_highlighted=False):
     choices = [CHOICE(title, identifier, checked=identifier in selected, description=description)
                for identifier, title, description in items]
-    return questionary.checkbox(label, choices=choices, style=STYLE,
-                                use_jk_keys=False, use_search_filter=True,
-                                instruction="Type to filter · ↑/↓ Move · Space Toggle · Enter Save · Esc Back")
+    prompt = questionary.checkbox(label, choices=choices, style=STYLE,
+                                  use_jk_keys=False, use_search_filter=True,
+                                  instruction=f"Type to filter · ↑/↓ Move · Space Toggle · Enter {action} · Esc Back")
+    if enter_highlighted:
+        control = next(item for item in prompt.application.layout.find_all_controls()
+                       if isinstance(item, InquirerControl))
+        bindings = KeyBindings()
+
+        @bindings.add("enter", eager=True)
+        def submit(event):
+            values = [choice.value for choice in control.get_selected_values()]
+            if not values:
+                if control.search_filter and not control.found_in_search:
+                    event.app.output.bell()
+                    return
+                values.append(control.get_pointed_at().value)
+            event.app.exit(result=values)
+
+        prompt.application.key_bindings = merge_key_bindings([prompt.application.key_bindings, bindings])
+    return prompt
 
 
 def valid_type(annotation, message):
@@ -129,7 +147,7 @@ class Setup:
         self.images = reviewed.images
         self.guides = reviewed.guides
         self.hosts = reviewed.allowed_https_hosts
-        self.all_components = presets(project / "components/linux", Component)
+        self.all_components = presets(project / COMPONENTS_DIR / "linux", Component)
         self.source = {"mode": "catalog"}
         self.output = {"name": "ubuntu-custom", "version": "1.0.0", "format": "qcow2"}
         self.resources = {}
@@ -212,7 +230,7 @@ class Setup:
             except (ValueError, OSError, yaml.YAMLError) as error:
                 self.show_notice(str(error), error=True)
 
-    def browse_downloads(self, *, build_only=False, original=False):
+    def browse_downloads(self, *, build_only=False):
         build_sources = {(entry.kind, entry.architecture, entry.url, entry.sha256): identifier
                          for identifier, entry in self.images.items()}
         groups = {}
@@ -228,11 +246,10 @@ class Setup:
                     label = f"{title} {extension}".strip() + f" · {architecture}"
                     availability = "Download only"
                     if identifier:
-                        availability = "Windows recipe" if windows else "Build source"
+                        availability = "CLI build" if windows else "Build source"
                         if self.images[identifier].preview:
                             availability += " (preview)"
-                    choice_label = label if original else f"{label} · {availability}"
-                    choices.append(CHOICE(choice_label, (label, architecture, image, identifier)))
+                    choices.append(CHOICE(f"{label} · {availability}", (label, image, identifier)))
             if choices:
                 groups.setdefault(path.parent.name, {})[path.stem] = (release.status, choices)
 
@@ -264,12 +281,7 @@ class Setup:
         selected = edit({}, steps, self.prompt)
         if not selected:
             return
-        label, architecture, image, identifier = selected["image"]
-        if original:
-            total_bytes = self.images[identifier].download_bytes if identifier else None
-            self.save_original(selected["distribution"], selected["version"], architecture,
-                               label, image, total_bytes)
-            return
+        label, image, identifier = selected["image"]
         if identifier:
             notice = f"Selected {selected['distribution']} {selected['version']} · {label} as starting image."
             if self.images[identifier].preview:
@@ -284,26 +296,59 @@ class Setup:
                 lines.append(f"{title}  {details[key]}")
         self.show_notice("\n".join(lines))
 
-    def save_original(self, distribution, version, architecture, label, image, total_bytes):
-        lines = [f"{distribution} {version} · {label}", str(image.url)]
-        verified = image.sha256 or getattr(image, "sha512", None)
-        if not verified:
-            lines.append("No checksum is listed for this image.")
-        action = self.prompt(select("\n".join(lines), [CHOICE("Download original", "download")]))
-        if action is BACK:
+    def download_images(self):
+        release_media = {item.source_key: item for item in release_images(self.project)}
+        targets = {}
+        items = []
+        for identifier, entry in sorted(self.images.items()):
+            media = release_media.pop((entry.kind, entry.architecture, entry.url, entry.sha256), None)
+            target = media.identifier if entry.sha256 is None and media else identifier
+            targets[identifier] = target
+            label = f"{identifier} · {entry.format.upper()}"
+            details = entry.title or ""
+            if entry.download_bytes is not None:
+                details += f" · {entry.download_bytes / 1024**2:,.0f} MiB"
+            if entry.sha256 is None:
+                label += " · No catalog checksum" if media else " · SHA-256 required"
+            items.append((identifier, label, details))
+        for media in release_media.values():
+            identifier = media.identifier
+            targets[identifier] = identifier
+            label = f"{media.distribution} {media.version} · {media.kind.upper()} · {media.architecture}"
+            if media.image.sha256 is None and getattr(media.image, "sha512", None) is None:
+                label += " · No catalog checksum"
+            items.append((identifier, label, str(media.image.url)))
+        if not items:
+            self.show_notice("No images in the download catalog.")
             return
+        selected = self.prompt(checklist("Choose images to download", items, (), action="Download",
+                                         enter_highlighted=True))
+        if selected is BACK:
+            return
+
+        selection = {}
+        for identifier in selected:
+            target = targets[identifier]
+            entry = self.images.get(target)
+            override = None
+            if entry and entry.sha256 is None:
+                override = self.prompt(field(f"Approved SHA-256 for {identifier}",
+                                             validate=valid_type(Digest, "Enter 64 lowercase hexadecimal characters")))
+                if override is BACK:
+                    return
+            selection[target] = override
 
         self.terminal.quit_alternate_screen()
         self.terminal.flush()
         try:
-            path = download_original(self.project, distribution, version, architecture, image, total_bytes)
-            message = f"Saved {path.relative_to(self.project)}"
-            typer.echo(message)
-            self.show_notice(message)
-        except KeyboardInterrupt:
-            self.show_notice("Download cancelled.")
-        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
-            self.show_notice(str(error), error=True)
+            results = asyncio.run(download_queue(self.project, selection))
+            for identifier in selection:
+                success, message = results[identifier]
+                if success:
+                    typer.echo(f"{identifier} → {message}")
+                else:
+                    typer.secho(f"{identifier} · {message}", fg=typer.colors.RED)
+            typer.pause("Press any key to return to the menu …")
         finally:
             self.terminal.enter_alternate_screen()
             self.terminal.flush()
@@ -314,7 +359,7 @@ class Setup:
                    description="Choose a base image supported by the build wizard."),
             CHOICE("Browse image downloads", ("downloads", None),
                    description="Look up image URLs and checksums by distribution and architecture."),
-            CHOICE("Local file", ("local", None), description="Use an Ubuntu disk or ISO from inputs/images/."),
+            CHOICE("Local file", ("local", None), description=f"Use a Linux disk or ISO from {LINUX_IMAGE_DIR}/."),
             CHOICE("Download URL", ("url", None), description="Use an Ubuntu HTTPS URL and SHA-256 checksum."),
             CHOICE("Previous build", ("previous", None),
                    disabled=None if next(previous_images(self.project, ADAPTER), None) else "No validated Ubuntu builds",
@@ -348,14 +393,12 @@ class Setup:
 
         if mode == "catalog" and self.images[key].adapter in WINDOWS_RELEASES:
             entry = self.images[key]
-            lines = [entry.title or key, f"Recipe adapter {entry.adapter} · source ID {key}",
-                     "Use examples/windows-server-2022-eval.yaml and set your edition, image index, "
-                     "VirtIO and Cloudbase-Init paths and checksums."]
-            if not entry.sha256:
-                lines.append("Set source.sha256 to the approved ISO checksum.")
+            lines = [entry.title or key, f"Catalog source: {key}",
+                     "See Build Windows Server 2022 in README.md for the image-factory build command."]
+            lines.append(f"Installer SHA-256: {entry.sha256}" if entry.sha256 else
+                         "Use the approved SHA-256 for the Windows ISO.")
             build_number, driver_release = WINDOWS_RELEASES[entry.adapter]
             lines.append(f"Use {driver_release}/amd64 VirtIO drivers and guest agents compatible with build {build_number}.")
-            lines.append("Start the build with image-factory build -f windows.yaml.")
             self.show_notice("\n".join(lines))
             return
         previous_adapter = self.adapter
@@ -389,14 +432,14 @@ class Setup:
             steps.append(("previous_path", lambda: select("Validated Ubuntu image", previous,
                                                          draft.get("previous_path"))))
         else:
-            local = [str(path.relative_to(self.project)) for path in local_images(self.project)]
+            local = [str(path.relative_to(self.project)) for path in local_images(self.project, linux_only=True)]
             local_choice = draft.get("local_choice")
             if local:
                 choices = [*local, CHOICE("Enter a path", "manual")]
                 steps.append(("local_choice", lambda: select("Local image", choices, local_choice)))
             if not local or local_choice == "manual":
                 steps.append(("local_path", lambda: field("Local disk or ISO path", draft.get("local_path", ""),
-                                                         "Under inputs/images/ · Esc Back", self.valid_local)))
+                                                         f"Under {LINUX_IMAGE_DIR}/ · Esc Back", self.valid_local)))
             if self.local_path(draft).lower().endswith(".iso"):
                 steps.append(("local_sha256", lambda: self.checksum(draft.get("local_sha256", ""))))
         return steps
@@ -415,9 +458,9 @@ class Setup:
 
     def valid_local(self, value):
         try:
-            input_path(self.project, value, ("inputs/images",), (*DISK_SUFFIXES, ".iso"))
+            input_path(self.project, value, (LINUX_IMAGE_DIR,), (*DISK_SUFFIXES, ".iso"))
         except (ValueError, OSError):
-            return "Choose an existing disk or ISO under inputs/images/ without symlinks."
+            return f"Choose an existing disk or ISO under {LINUX_IMAGE_DIR}/ without symlinks."
         return True
 
     @staticmethod
@@ -470,7 +513,7 @@ class Setup:
                                                lambda value: packages_valid(value.split()))))
         suffix = ".rpm" if rpm else ".deb"
         local = [str(path.relative_to(self.project))
-                 for path in discover(self.project, "inputs/packages", {suffix})]
+                 for path in discover(self.project, PACKAGES_DIR, {suffix}, exclude=HOST_PACKAGES_DIR)]
         package_items = [(path, path, None) for path in local]
         package_items.extend((path, path, "File unavailable. Deselect it or restore it before building.")
                              for path in data["local_packages"] if path not in local)
@@ -587,7 +630,7 @@ def run_setup(setup):
             CHOICE("Image name and format", "output",
                    description=f"{output['name']} · {output['version']} · {output['format'].upper()}"),
             CHOICE("Review and build", "review", description="Check the final settings before starting."),
-            CHOICE("Download original image", "download", description="Save an ISO or cloud image without building."),
+            CHOICE("Download images", "download", description="Cache ISOs or cloud disks for offline use."),
             CHOICE("Exit", BACK),
         ], back=False), hint="Build a VM image. Choose a section to change its settings.")
         if selected is BACK:
@@ -600,6 +643,6 @@ def run_setup(setup):
             if (plan := setup.review()) is not None:
                 return plan
         elif selected == "download":
-            setup.browse_downloads(original=True)
+            setup.download_images()
         else:
             setup.output = edit(setup.output, setup.output_steps, setup.prompt)

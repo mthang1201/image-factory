@@ -155,8 +155,8 @@ build {
   provisioner "powershell" {
     except           = var.apply_updates ? [] : ["qemu.windows"]
     script           = "${path.root}/install-updates.ps1"
-    environment_vars = ["IF_UPDATE_KIND=os"]
-    timeout          = "3h"
+    environment_vars = ["IF_UPDATE_KIND=os", "IF_UPDATE_MINUTES=${var.accelerator == "tcg" ? 480 : 120}"]
+    timeout          = var.accelerator == "tcg" ? "8h30m" : "2h30m"
   }
 
   provisioner "windows-restart" {
@@ -167,8 +167,8 @@ build {
   provisioner "powershell" {
     except           = var.apply_updates ? [] : ["qemu.windows"]
     script           = "${path.root}/install-updates.ps1"
-    environment_vars = ["IF_UPDATE_KIND=dotnet"]
-    timeout          = "2h"
+    environment_vars = ["IF_UPDATE_KIND=dotnet", "IF_UPDATE_MINUTES=${var.accelerator == "tcg" ? 180 : 90}"]
+    timeout          = var.accelerator == "tcg" ? "3h30m" : "2h"
   }
 
   provisioner "windows-restart" {

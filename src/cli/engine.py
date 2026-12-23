@@ -14,13 +14,15 @@ import shutil
 import signal
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 import uuid
 
 import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
-from .config import (ARTIFACT_DIR, DISK_SUFFIXES, CatalogSource, LocalSource, OUTPUT_DIRS, Resolution, RPM_DISTROS,
-                     WINDOWS, WINDOWS_RELEASES, check_url, download_releases, linux_installer)
+from .config import (ARTIFACT_DIR, CACHE_DIR, DISK_SUFFIXES, LINUX_IMAGE_DIR, OUTPUT_DIRS, TEMP_DIR, TEMPLATES_DIR, WINDOWS_IMAGE_DIR,
+                     CatalogSource, LocalSource, Resolution, RPM_DISTROS, WINDOWS, WINDOWS_RELEASES, check_url,
+                     download_releases, linux_installer)
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows, windows_cpu
@@ -234,7 +236,7 @@ def download(url, source, max_bytes, total_bytes, log, *, redirects=0, timeout=9
 
 @contextmanager
 def source_cache_lock(root, digest):
-    path = directory(root / "images/cache/.locks") / digest
+    path = directory(root / CACHE_DIR / ".locks") / digest
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -244,14 +246,24 @@ def source_cache_lock(root, digest):
         yield
 
 
-def named_cache_path(root, distribution, version, architecture, image):
+def original_download_path(root, distribution, version, architecture, image):
     filename = PurePosixPath(image.url.path or "").name
-    return root / "images/cache" / distribution / version / architecture / filename
+    folder = WINDOWS_IMAGE_DIR if distribution == "windows-server" else LINUX_IMAGE_DIR
+    return root / folder / f"{distribution}-{version}-{architecture}-{filename}"
+
+
+def catalog_download_path(root, identifier, adapter, kind, url):
+    suffix = PurePosixPath(urlsplit(url).path).suffix.lower()
+    suffix = ".iso" if kind == "iso" else suffix if suffix in DISK_SUFFIXES else ".img"
+    folder = WINDOWS_IMAGE_DIR if adapter in WINDOWS_RELEASES else LINUX_IMAGE_DIR
+    return root / folder / f"{identifier}{suffix}"
 
 
 def cached_source(path, digest, max_bytes):
-    return (path.is_file() and path.resolve() == path and 0 < path.stat().st_size <= max_bytes
-            and sha256(path) == digest)
+    if not path.is_file() or path.resolve() != path:
+        return False
+    size = path.stat().st_size
+    return size > 0 and (max_bytes is None or size <= max_bytes) and sha256(path) == digest
 
 
 def catalog_cache_paths(root, kind, digest, url):
@@ -259,7 +271,54 @@ def catalog_cache_paths(root, kind, digest, url):
         entries = release.iso if kind == "iso" else release.cloud
         for architecture, image in entries.items():
             if image.sha256 == digest or str(image.url) == url:
-                yield named_cache_path(root, path.parent.name, path.stem, architecture, image)
+                yield original_download_path(root, path.parent.name, path.stem, architecture, image)
+                filename = PurePosixPath(image.url.path or "").name
+                yield root / CACHE_DIR / path.parent.name / path.stem / architecture / filename
+
+
+def find_cached_base(root, destination, kind, digest, url, max_bytes):
+    report("Checking the base image cache")
+    suffix = ".iso" if kind == "iso" else ".img"
+    legacy = root / CACHE_DIR / f"{digest}{suffix}"
+    candidates = chain((destination, legacy), catalog_cache_paths(root, kind, digest, url))
+    return next((path for path in candidates if cached_source(path, digest, max_bytes)), None)
+
+
+def cache_base(url, source, cached, digest, max_bytes, total_bytes, log, *, redirects, timeout=900):
+    download(url, source, max_bytes, total_bytes, log, redirects=redirects, timeout=timeout)
+    report("Checking the downloaded image against its SHA-256 checksum")
+    if not 0 < source.stat().st_size <= max_bytes:
+        raise ValueError("The downloaded image is empty or exceeds the size limit")
+    if sha256(source) != digest:
+        raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
+    source.replace(cached)
+
+
+def download_base(root, identifier, entry, digest):
+    destination = catalog_download_path(root, identifier, entry.adapter, entry.kind, entry.url)
+    directory(destination.parent)
+    staging = directory(root / CACHE_DIR)
+    with cancellation(), source_cache_lock(root, digest):
+        base = find_cached_base(root, destination, entry.kind, digest, entry.url,
+                                entry.download_bytes)
+        if base is not None and base.parent == destination.parent:
+            report("Using verified cached source image")
+            return base
+        available = shutil.disk_usage(destination.parent).free
+        if not available or (entry.download_bytes and entry.download_bytes > available):
+            raise ValueError("Not enough free space to download this image")
+        with tempfile.TemporaryDirectory(dir=staging) as temporary:
+            source = Path(temporary) / destination.name
+            if base is None:
+                cache_base(entry.url, source, destination, digest, entry.download_bytes or available,
+                           entry.download_bytes, None, redirects=5, timeout=3600)
+            else:
+                report("Using verified cached source image")
+                shutil.copyfile(base, source)
+                if not cached_source(source, digest, available):
+                    raise ValueError("Cached source checksum mismatch")
+                source.replace(destination)
+    return destination
 
 
 def check_optical_media(source):
@@ -276,11 +335,12 @@ def check_optical_media(source):
 def download_original(root, distribution, version, architecture, image, total_bytes=None):
     url = str(image.url)
     check_url(url, {image.url.host})
-    destination = named_cache_path(root, distribution, version, architecture, image)
+    destination = original_download_path(root, distribution, version, architecture, image)
     suffix = destination.suffix.lower()
     if suffix not in (*DISK_SUFFIXES, ".iso"):
         raise ValueError("The catalog URL must name an ISO or disk image")
-    cache = directory(destination.parent)
+    directory(destination.parent)
+    staging = directory(root / CACHE_DIR)
     checksums = {name: digest for name in ("sha256", "sha512")
                  if (digest := getattr(image, name, None))}
 
@@ -293,17 +353,28 @@ def download_original(root, distribution, version, architecture, image, total_by
 
     digest = checksums.get("sha256") or checksums.get("sha512")
     guard = source_cache_lock(root, digest) if digest else nullcontext()
-    with cancellation(), guard, tempfile.TemporaryDirectory(dir=cache) as temporary:
+    with cancellation(), guard, tempfile.TemporaryDirectory(dir=staging) as temporary:
         report("Checking the base image cache")
         if checksums and destination.is_file() and not destination.is_symlink() and matches(destination):
             report("Using verified cached source image")
             return destination
         source = Path(temporary) / destination.name
-        available = shutil.disk_usage(cache).free
+        available = shutil.disk_usage(destination.parent).free
         if available == 0 or (total_bytes and total_bytes > available):
             raise ValueError("Not enough free space to download this image")
         build_suffix = ".iso" if suffix == ".iso" else ".img"
-        cached = root / "images/cache" / f"{image.sha256}{build_suffix}"
+        cached = root / CACHE_DIR / f"{image.sha256}{build_suffix}"
+        if image.sha256:
+            for _, release in download_releases(root):
+                candidates = (
+                    catalog_download_path(root, identifier, entry.adapter, entry.kind, entry.url)
+                    for identifier, entry in release.build_images.items()
+                    if entry.sha256 == image.sha256 and entry.architecture == architecture
+                )
+                base = next((path for path in candidates if cached_source(path, image.sha256, None)), None)
+                if base is not None:
+                    cached = base
+                    break
         if image.sha256 and cached_source(cached, image.sha256, available):
             report("Using verified cached source image")
             shutil.copyfile(cached, source)
@@ -345,19 +416,18 @@ def acquire(root, plan, scratch, log):
         subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--no-dereference", "--", original, source],
                        check=True)
     else:
-        cached = root / "images/cache" / f"{expected}{suffix}"
+        if isinstance(plan.recipe.source, CatalogSource):
+            cached = catalog_download_path(root, plan.recipe.source.id, plan.recipe.adapter,
+                                           plan.source["kind"], plan.source["url"])
+            directory(cached.parent)
+        else:
+            cached = root / CACHE_DIR / f"{expected}{suffix}"
         with source_cache_lock(root, expected):
-            report("Checking the base image cache")
-            candidates = chain((cached,), catalog_cache_paths(root, plan.source["kind"], expected, plan.source["url"]))
-            base = next((path for path in candidates if cached_source(path, expected, max_bytes)), None)
+            base = find_cached_base(root, cached, plan.source["kind"], expected, plan.source["url"], max_bytes)
             if base is None:
                 redirects = 5 if isinstance(plan.recipe.source, CatalogSource) else 0
-                download(plan.source["url"], source, max_bytes, plan.source.get("download_bytes"), log,
-                         redirects=redirects)
-                report("Checking the downloaded image against its SHA-256 checksum")
-                if sha256(source) != expected:
-                    raise ValueError("Source SHA-256 mismatch. Verify the approved source and digest.")
-                source.replace(cached)
+                cache_base(plan.source["url"], source, cached, expected, max_bytes,
+                           plan.source.get("download_bytes"), log, redirects=redirects)
                 base = cached
             else:
                 report("Using verified cached source image")
@@ -402,7 +472,7 @@ def prepare_inputs(root, plan, scratch):
 
 
 def template_directory(root, adapter, kind):
-    templates = root / "templates"
+    templates = root / TEMPLATES_DIR
     if adapter in WINDOWS_RELEASES:
         return templates / "windows" / "iso"
     return templates / "linux" / kind
@@ -423,17 +493,19 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "image-factory",
                         "-f", work / "build_key"], check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PACKER_LOG", "PKR_VAR_"))}
-    # Packer uses TMPDIR for Unix sockets and the generated provisioning ISO.
-    # Keep the socket path short and the ISO on the preflighted filesystem.
-    with tempfile.TemporaryDirectory(prefix="if-pkr-", dir="/tmp") as temporary:
-        alias = Path(temporary) / "tmp"
-        alias.symlink_to(scratch, target_is_directory=True)
-        env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(alias))
+    # Linux plugin sockets need a short path even in deeply nested checkouts.
+    scratch_fd = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd_path = Path(f"/proc/{os.getpid()}/fd/{scratch_fd}")
+        env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(fd_path if fd_path.is_dir() else scratch),
+                   PACKER_CACHE_DIR=str(directory(scratch / "packer-cache")))
         stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
         for command in ("validate", "build"):
             color = ["-color=false"] if command == "build" else []
             stream(["packer", command, *color, f"-var-file={var_file}", str(template)],
                    log, env=env, cwd=scratch, inventory=inventory, secret=guest_vars.get("winrm_password"))
+    finally:
+        os.close(scratch_fd)
     manifest = json.loads((work / "packer-manifest.json").read_text())
     files = [Path(entry["name"]).resolve() for build in manifest["builds"] for entry in build["files"]]
     disk = work / "disk" / f"image.{packer_format}"
@@ -512,7 +584,7 @@ def run_build(root, plan):
         if recipe.windows.firmware == "uefi":
             windows.update(windows_ovmf(recipe.windows.secure_boot))
             for key in ("efi_firmware_code", "efi_firmware_vars"):
-                host["tools"][key] = {"path": windows[key], "sha256": sha256(windows[key])}
+                host["tools"][key] = {"path": windows[key], "sha256": sha256(Path(windows[key]))}
         if recipe.windows.updates:
             windows["updates"] = recipe.windows.updates.model_dump(include={"os_revision", "dotnet_package"})
     if any(character in str(root) for character in ",\r\n"):
@@ -520,9 +592,9 @@ def run_build(root, plan):
     with cancellation(), lock(root):
         output = directory(root / ARTIFACT_DIR)
         records = directory(output / ".records")
-        work_root = directory(root / "work")
+        work_root = directory(root / TEMP_DIR)
         if any(path.stat().st_dev != work_root.stat().st_dev for path in (output, records)):
-            raise ValueError(f"work/ and {ARTIFACT_DIR}/ must share a filesystem")
+            raise ValueError(f"{TEMP_DIR}/ and {ARTIFACT_DIR}/ must share a filesystem")
         requirements = {"required_disk_bytes": windows_build_space(root, plan)} if windows else {}
         resources(work_root, recipe.build.cpus, recipe.build.memory_mb,
                   recipe.build.disk_size_gib, **requirements)
@@ -574,8 +646,7 @@ def run_build(root, plan):
                 recipe.resolved = Resolution(
                     source_format=plan.source["format"], source_sha256=plan.source["sha256"],
                     architecture=architecture, firmware=plan.source.get("firmware", "bios"),
-                    components=plan.components, profile_version=plan.profile_version,
-                    packages=plan.packages,
+                    components=plan.components, packages=plan.packages,
                 )
                 (work / "recipe.yaml").write_text(yaml.safe_dump(
                     recipe.model_dump(exclude_none=True, mode="json"), sort_keys=False))
@@ -621,8 +692,7 @@ def run_build(root, plan):
                 "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
                 "template_files": {str(file.relative_to(template_base)): sha256(file)
                                    for file in template_files},
-                "source": plan.source, "components": plan.components,
-                "profile_version": plan.profile_version, "installed_packages": inventory,
+                "source": plan.source, "components": plan.components, "installed_packages": inventory,
                 **({"windows": windows} if windows else {}),
                 "validation": result["status"],
                 "artifact": {"path": destination.name, "format": disk_format,
