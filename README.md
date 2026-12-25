@@ -38,25 +38,29 @@ Python CLI and TUI code lives in `src/cli/`. Packer templates live in `src/templ
 
 ## Build Ubuntu 24.04
 
-This builds a QCOW2 from the amd64 Ubuntu cloud image in the catalog. Image Factory uses the catalog checksum for the source.
-
 ```bash
 image-factory build \
-  --source ubuntu-24.04-amd64 \
+  --source-file inputs/images/linux/ubuntu-24.04.5-live-server-amd64.iso \
+  --source-kind iso \
   --adapter ubuntu-24.04 \
   --architecture amd64 \
-  --name ubuntu-24.04-cloud \
+  --name ubuntu-24.04-server \
   --version 1.0.0 \
   --package curl \
+  --package wget \
+  --package vim \
+  --package git \
+  --package net-tools \
+  --package bind9-dnsutils \
+  --package htop \
+  --package rsync \
+  --package unzip \
+  --package chrony \
   --cpus 2 \
-  --memory-mb 1536 \
-  --disk-size-gib 8 \
+  --memory-mb 3072 \
+  --disk-size-gib 14 \
   --format qcow2
 ```
-
-For a local cloud disk, replace `--source` with `--source-file inputs/images/linux/ubuntu-24.04.qcow2 --source-kind disk`. For an Ubuntu installation ISO, use the matching catalog ISO source or a local ISO with `--source-kind iso`, at least 3072 MiB RAM, and at least 12 GiB of virtual disk.
-
-Image Factory includes Cloud-init and QEMU Guest Agent automatically for Linux. Use `image-factory list components` to see optional software, then pass `--component nginx`, for example, to select a component. Use `--package` to supply a package name directly.
 
 ## Build Windows Server 2022
 
