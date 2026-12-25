@@ -11,6 +11,7 @@ from typing import Annotated
 
 from click.core import ParameterSource
 import typer
+from typer.core import TyperCommand
 import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, record_directory, released_image
@@ -70,6 +71,34 @@ def root(recipe: Path | None = None):
         if (project / IMAGE_SETTINGS).is_file():
             return project
     raise ValueError("Image Factory catalog not found. Run from a checkout or set IMAGE_FACTORY_ROOT.")
+
+
+class PackageListCommand(TyperCommand):
+    """Let one --package take several names, separated by spaces or commas."""
+
+    def parse_args(self, ctx, args):
+        expanded, listing, awaiting = [], False, False
+        for arg in args:
+            if arg.startswith("-"):
+                if awaiting:
+                    expanded.append("--package")
+                listing = awaiting = arg == "--package"
+                if arg.startswith("--package="):
+                    listing, arg = True, arg.removeprefix("--package=")
+                elif listing:
+                    continue
+                else:
+                    expanded.append(arg)
+                    continue
+            elif not listing:
+                expanded.append(arg)
+                continue
+            awaiting = False
+            for name in filter(None, arg.split(",")):
+                expanded += ["--package", name]
+        if awaiting:
+            expanded.append("--package")
+        return super().parse_args(ctx, expanded)
 
 
 def emit(value):
@@ -179,7 +208,7 @@ def approved_input(project, file, digest, folders, suffixes):
     return {"path": path.relative_to(project).as_posix(), "sha256": digest or sha256(path)}
 
 
-@app.command()
+@app.command(cls=PackageListCommand)
 @command
 def build(
     ctx: typer.Context,
@@ -197,7 +226,7 @@ def build(
     memory_mb: Annotated[int | None, typer.Option(help="Build VM RAM in MiB.")] = None,
     disk_size_gib: Annotated[int | None, typer.Option(help="Output disk capacity in GiB.")] = None,
     component: Annotated[list[str] | None, typer.Option(help="Optional component. Repeat to add several.")] = None,
-    package: Annotated[list[str] | None, typer.Option(help="Linux package. Repeat to add several.")] = None,
+    package: Annotated[list[str] | None, typer.Option(help="Linux packages, separated by spaces or commas.")] = None,
     edition: Annotated[str | None, typer.Option(help="Windows edition, such as ServerStandardEval.")] = None,
     image_index: Annotated[int | None, typer.Option(help="Windows WIM image index.")] = None,
     virtio_iso: Annotated[Path | None, typer.Option(help="VirtIO ISO under inputs/images/windows/.")] = None,

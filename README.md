@@ -46,16 +46,7 @@ image-factory build \
   --architecture amd64 \
   --name ubuntu-24.04-server \
   --version 1.0.0 \
-  --package curl \
-  --package wget \
-  --package vim \
-  --package git \
-  --package net-tools \
-  --package bind9-dnsutils \
-  --package htop \
-  --package rsync \
-  --package unzip \
-  --package chrony \
+  --package curl wget vim git net-tools bind9-dnsutils htop rsync unzip chrony \
   --cpus 2 \
   --memory-mb 3072 \
   --disk-size-gib 14 \
@@ -110,3 +101,12 @@ Other Windows Server catalog entries are preview targets and require matching dr
 Keep `inputs/images/`, `tmp/`, and `outputs/` on the same filesystem so Image Factory can publish downloads and finished images by rename. Packer plugins are installed in Packer's normal plugin directory, configurable with `PACKER_PLUGIN_PATH`.
 
 When upgrading an existing checkout, finish running builds before switching CLI versions. Put new source files in `inputs/images/linux/` or `inputs/images/windows/`. If you move a source file there from the top level of `inputs/images/` and keep its filename, saved recipes can still resolve it. Build and download commands can reuse existing cached media when its checksum matches.
+
+## Update Image Factory
+
+To update an existing installation, copy the new offline host bundle into `inputs/packages/host/` and reinstall the wheel. `--force-reinstall` is needed when the version number has not changed.
+
+```bash
+source inputs/packages/host/activate.sh
+python -m pip install --no-index --no-deps --force-reinstall inputs/packages/host/python/image_factory-0.3.0-py3-none-any.whl
+```
