@@ -13,7 +13,17 @@ inputs=/tmp/image-factory-inputs
 apt_install() {
     sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 "$@"
 }
-sudo apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update
+download=
+if ! sudo apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update; then
+    # Without a repository, only the local packages supplied to the build can be installed.
+    set -- "$inputs"/*.deb
+    if ! test -f "$1" || test -e "$inputs/update"; then
+        echo "APT repositories are unreachable and this build needs them" >&2
+        exit 1
+    fi
+    echo "APT repositories are unreachable; installing from local packages only" >&2
+    download=--no-download
+fi
 if test -e "$inputs/update"; then
     apt_install -y upgrade
 fi
@@ -30,7 +40,7 @@ for deb in "$inputs"/*.deb; do
 done
 # APT's sandbox user needs to traverse the directory to read the local packages.
 chmod 755 "$inputs"
-apt_install -y install --no-install-recommends "$@"
+apt_install -y install $download --no-install-recommends "$@"
 
 for requested do
     case "$requested" in

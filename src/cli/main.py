@@ -16,13 +16,13 @@ import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, record_directory, released_image
 from .config import (ARTIFACT_DIR, COMPONENTS_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, TEMP_DIR, WINDOWS_RELEASES,
-                     WINDOWS_MEDIA_DIRS, Component, Recipe, Resources, catalog, download_releases, input_path, local_source_path,
+                     PACKAGES_DIR, RPM_DISTROS, WINDOWS_MEDIA_DIRS, Component, Recipe, Resources, catalog, download_releases, input_path, local_source_path,
                      load_yaml, lookup, presets, resolve)
 from .download_queue import download_image
 from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
                      doctor as check_host, resources, run_build, verify_artifact)
 from .validation import check_disk, disk_info, sha256
-from .discovery import local_images, previous_images
+from .discovery import discover, local_images, previous_images
 from .wizard import guided
 
 
@@ -283,11 +283,19 @@ def build(
         elif any(value is not None for value in windows_options):
             raise ValueError("Windows build options require a Windows Server adapter")
 
+        local_packages = []
+        if source_file is not None and adapter not in WINDOWS_RELEASES:
+            suffix = ".rpm" if adapter in RPM_DISTROS else ".deb"
+            local_packages = [path.relative_to(project).as_posix()
+                              for path in discover(project, f"{PACKAGES_DIR}/guest", {suffix})]
+            typer.echo(f"Found {len(local_packages)} local {suffix} files in {PACKAGES_DIR}/guest/", err=True)
+
         defaults = Resources()
         recipe = Recipe.model_validate({
             "schema_version": 1, "name": name or adapter, "version": version,
             "source": starting_image, "adapter": adapter, "architecture": architecture,
-            "customization": {"components": component or [], "packages": package or []},
+            "customization": {"components": component or [], "packages": package or [],
+                              "local_packages": local_packages},
             "output": {"format": output_format}, "windows": windows,
             "build": {
                 "cpus": cpus if cpus is not None else defaults.cpus,
