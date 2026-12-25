@@ -1,6 +1,6 @@
 """Workspace ownership, build locking, and artifact records."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -28,14 +28,22 @@ def directory(path):
 
 @contextmanager
 def lock(root):
-    path = directory(root / TEMP_DIR) / "build.lock"
-    if path.is_symlink():
-        raise ValueError(f"Lock must not use a symlink: {path}")
-    with path.open("a") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Another Image Factory run holds the workspace lock") from None
+    current = directory(root / TEMP_DIR) / "build.lock"
+    previous = root / "work" / "build.lock"
+    with ExitStack() as stack:
+        for path, mode in ((current, "a"), (previous, "r")):
+            if path.resolve() != path:
+                raise ValueError(f"Lock must not use a symlink: {path}")
+            try:
+                handle = stack.enter_context(path.open(mode))
+            except FileNotFoundError:
+                if path == previous:
+                    continue
+                raise
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another Image Factory run holds the workspace lock") from None
         yield
 
 

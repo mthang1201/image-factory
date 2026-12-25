@@ -20,9 +20,9 @@ import uuid
 import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
-from .config import (ARTIFACT_DIR, CACHE_DIR, DISK_SUFFIXES, LINUX_IMAGE_DIR, OUTPUT_DIRS, TEMP_DIR, TEMPLATES_DIR, WINDOWS_IMAGE_DIR,
-                     CatalogSource, LocalSource, Resolution, RPM_DISTROS, WINDOWS, WINDOWS_RELEASES, check_url,
-                     download_releases, linux_installer)
+from .config import (ARTIFACT_DIR, CACHE_DIR, DISK_SUFFIXES, LEGACY_CACHE_DIR, LINUX_IMAGE_DIR, OUTPUT_DIRS, TEMP_DIR,
+                     TEMPLATES_DIR, WINDOWS_IMAGE_DIR, CatalogSource, LocalSource, Resolution, RPM_DISTROS, WINDOWS,
+                     WINDOWS_RELEASES, check_url, download_releases, linux_installer)
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows, windows_cpu
@@ -273,14 +273,17 @@ def catalog_cache_paths(root, kind, digest, url):
             if image.sha256 == digest or str(image.url) == url:
                 yield original_download_path(root, path.parent.name, path.stem, architecture, image)
                 filename = PurePosixPath(image.url.path or "").name
-                yield root / CACHE_DIR / path.parent.name / path.stem / architecture / filename
+                for folder in (CACHE_DIR, LEGACY_CACHE_DIR):
+                    yield root / folder / path.parent.name / path.stem / architecture / filename
 
 
 def find_cached_base(root, destination, kind, digest, url, max_bytes):
     report("Checking the base image cache")
     suffix = ".iso" if kind == "iso" else ".img"
-    legacy = root / CACHE_DIR / f"{digest}{suffix}"
-    candidates = chain((destination, legacy), catalog_cache_paths(root, kind, digest, url))
+    current_cache = root / CACHE_DIR / f"{digest}{suffix}"
+    previous_cache = root / LEGACY_CACHE_DIR / f"{digest}{suffix}"
+    candidates = chain(dict.fromkeys((destination, current_cache, previous_cache)),
+                       catalog_cache_paths(root, kind, digest, url))
     return next((path for path in candidates if cached_source(path, digest, max_bytes)), None)
 
 
@@ -344,7 +347,12 @@ def download_original(root, distribution, version, architecture, image, total_by
     checksums = {name: digest for name in ("sha256", "sha512")
                  if (digest := getattr(image, name, None))}
 
-    def matches(path):
+    def matches(path, limit=None):
+        if not checksums or not path.is_file() or path.resolve() != path:
+            return False
+        size = path.stat().st_size
+        if not size or (limit is not None and size > limit):
+            return False
         for algorithm, digest in checksums.items():
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, algorithm).hexdigest() != digest:
@@ -355,7 +363,7 @@ def download_original(root, distribution, version, architecture, image, total_by
     guard = source_cache_lock(root, digest) if digest else nullcontext()
     with cancellation(), guard, tempfile.TemporaryDirectory(dir=staging) as temporary:
         report("Checking the base image cache")
-        if checksums and destination.is_file() and not destination.is_symlink() and matches(destination):
+        if matches(destination):
             report("Using verified cached source image")
             return destination
         source = Path(temporary) / destination.name
@@ -363,22 +371,22 @@ def download_original(root, distribution, version, architecture, image, total_by
         if available == 0 or (total_bytes and total_bytes > available):
             raise ValueError("Not enough free space to download this image")
         build_suffix = ".iso" if suffix == ".iso" else ".img"
-        cached = root / CACHE_DIR / f"{image.sha256}{build_suffix}"
+        previous = root / LEGACY_CACHE_DIR / distribution / version / architecture / PurePosixPath(image.url.path).name
+        candidates = [previous]
         if image.sha256:
+            candidates.extend(root / folder / f"{image.sha256}{build_suffix}"
+                              for folder in (CACHE_DIR, LEGACY_CACHE_DIR))
             for _, release in download_releases(root):
-                candidates = (
+                candidates.extend(
                     catalog_download_path(root, identifier, entry.adapter, entry.kind, entry.url)
                     for identifier, entry in release.build_images.items()
                     if entry.sha256 == image.sha256 and entry.architecture == architecture
                 )
-                base = next((path for path in candidates if cached_source(path, image.sha256, None)), None)
-                if base is not None:
-                    cached = base
-                    break
-        if image.sha256 and cached_source(cached, image.sha256, available):
+        cached = next((path for path in candidates if matches(path, available)), None)
+        if cached is not None:
             report("Using verified cached source image")
             shutil.copyfile(cached, source)
-            if not matches(source):
+            if not matches(source, available):
                 raise ValueError("Cached source checksum mismatch")
             source.replace(destination)
             return destination
@@ -387,7 +395,7 @@ def download_original(root, distribution, version, architecture, image, total_by
             raise ValueError("The download is empty")
         if checksums:
             report("Verifying the original image checksum")
-            if not matches(source):
+            if not matches(source, available):
                 raise ValueError("Source checksum mismatch. Check the catalog URL and digest.")
         else:
             check_optical_media(source)

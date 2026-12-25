@@ -45,6 +45,7 @@ LEGACY_ARTIFACT_DIR = "images/artifacts"
 OUTPUT_DIRS = (ARTIFACT_DIR, LEGACY_ARTIFACT_DIR)
 TEMP_DIR = "tmp"
 CACHE_DIR = f"{TEMP_DIR}/cache"
+LEGACY_CACHE_DIR = "images/cache"
 PACKAGES_DIR = "inputs/packages"
 HOST_PACKAGES_DIR = f"{PACKAGES_DIR}/host"
 SourceKind = Literal["disk", "iso"]
@@ -418,7 +419,7 @@ def catalog_source_digest(entry, source):
     return digest
 
 
-def input_path(root, reference, allowed, suffixes):
+def input_path(root, reference, allowed, suffixes, *, relocated_image_dir=None):
     path = Path(reference)
     if ".." in path.parts or not path.name:
         raise ValueError(f"Invalid input path: {reference!r}")
@@ -427,8 +428,11 @@ def input_path(root, reference, allowed, suffixes):
         relative = path.relative_to(root)
     except ValueError:
         raise ValueError("Input must be inside the project workspace") from None
-    if WINDOWS_IMAGE_DIR in allowed and relative.is_relative_to(LEGACY_WINDOWS_IMAGE_DIR) and not path.exists():
-        relative = Path(WINDOWS_IMAGE_DIR) / relative.relative_to(LEGACY_WINDOWS_IMAGE_DIR)
+    if not path.exists() and not path.is_symlink():
+        if WINDOWS_IMAGE_DIR in allowed and relative.is_relative_to(LEGACY_WINDOWS_IMAGE_DIR):
+            relative = Path(WINDOWS_IMAGE_DIR) / relative.relative_to(LEGACY_WINDOWS_IMAGE_DIR)
+        elif relocated_image_dir and relative.parent == Path(IMAGE_INPUT_DIR):
+            relative = Path(relocated_image_dir) / relative.name
         path = root / relative
     if not any(relative.is_relative_to(parent) for parent in allowed):
         raise ValueError(f"Input must be under {', '.join(allowed)}")
@@ -437,8 +441,14 @@ def input_path(root, reference, allowed, suffixes):
     return path
 
 
-def install_iso_dirs(adapter):
-    return (IMAGE_INPUT_DIR, *WINDOWS_MEDIA_DIRS) if adapter in WINDOWS_RELEASES else (IMAGE_INPUT_DIR,)
+def local_source_path(root, reference, adapter, kind):
+    windows = adapter in WINDOWS_RELEASES
+    image_dir = WINDOWS_IMAGE_DIR if windows else LINUX_IMAGE_DIR
+    if kind == "iso":
+        allowed = (IMAGE_INPUT_DIR, *WINDOWS_MEDIA_DIRS) if windows else (IMAGE_INPUT_DIR,)
+        return input_path(root, reference, allowed, (".iso",), relocated_image_dir=image_dir)
+    return input_path(root, reference, (IMAGE_INPUT_DIR, *OUTPUT_DIRS), DISK_SUFFIXES,
+                      relocated_image_dir=image_dir)
 
 
 def linux_installer(adapter):
@@ -474,10 +484,7 @@ def resolve(root, recipe):
         check_url(source.url, reviewed.allowed_https_hosts)
         metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
     else:
-        if source.kind == "iso":
-            path = input_path(root, source.path, install_iso_dirs(recipe.adapter), (".iso",))
-        else:
-            path = input_path(root, source.path, (IMAGE_INPUT_DIR, *OUTPUT_DIRS), DISK_SUFFIXES)
+        path = local_source_path(root, source.path, recipe.adapter, source.kind)
         if any(path.is_relative_to(root / folder) for folder in OUTPUT_DIRS):
             from .artifacts import output_path, released_image
             manifest, image = released_image(output_path(root, path), require_validated=True)

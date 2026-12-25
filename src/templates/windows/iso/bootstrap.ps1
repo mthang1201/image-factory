@@ -41,8 +41,11 @@ foreach ($driver in $drivers) {
 }
 
 Write-BootstrapLog 'Starting temporary WinRM HTTPS listener'
+Write-BootstrapLog 'Setting WinRM service startup to Automatic'
 Set-Service WinRM -StartupType Automatic
+Write-BootstrapLog 'Starting WinRM service'
 Start-Service WinRM
+Write-BootstrapLog 'Creating temporary WinRM certificate'
 if ($legacy) {
     # The legacy PKI module does not consistently provide New-SelfSignedCertificate.
     $request = Join-Path $env:TEMP 'image-factory-winrm.inf'
@@ -80,10 +83,13 @@ OID=1.3.6.1.5.5.7.3.1
     $cert = New-SelfSignedCertificate -DnsName 'image-factory' -CertStoreLocation Cert:\LocalMachine\My
 }
 $cert.FriendlyName = 'Temporary Image Factory WinRM'
+Write-BootstrapLog 'Registering WinRM HTTPS listener'
 New-Item WSMan:\localhost\Listener -Transport HTTPS -Address '*' -CertificateThumbprint $cert.Thumbprint -Force |
     Out-Null
+Write-BootstrapLog 'Applying WinRM authentication and transport settings'
 Set-Item WSMan:\localhost\Service\Auth\Basic -Value $false
 Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value $false
+Write-BootstrapLog 'Adding WinRM HTTPS firewall rule'
 New-NetFirewallRule -Name 'ImageFactoryWinRM' -DisplayName 'Temporary Image Factory WinRM' `
     -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow | Out-Null
 Write-BootstrapLog 'Temporary WinRM HTTPS listener is ready'

@@ -15,7 +15,7 @@ import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, record_directory, released_image
 from .config import (ARTIFACT_DIR, COMPONENTS_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, TEMP_DIR, WINDOWS_RELEASES,
-                     WINDOWS_MEDIA_DIRS, Component, Recipe, Resources, catalog, download_releases, input_path, install_iso_dirs,
+                     WINDOWS_MEDIA_DIRS, Component, Recipe, Resources, catalog, download_releases, input_path, local_source_path,
                      load_yaml, lookup, presets, resolve)
 from .download_queue import download_image
 from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
@@ -236,7 +236,8 @@ def build(
             kind = source_kind or ("iso" if source_file.suffix.lower() == ".iso" else "disk")
             starting_image = {"type": "local", "kind": kind, "path": str(source_file), "sha256": source_sha256}
             if kind == "iso" and source_sha256 is None:
-                starting_image.update(approved_input(project, source_file, None, install_iso_dirs(adapter), (".iso",)))
+                path = local_source_path(project, str(source_file), adapter, kind)
+                starting_image.update(path=path.relative_to(project).as_posix(), sha256=sha256(path))
 
         windows = None
         windows_options = (edition, image_index, virtio_iso, virtio_sha256, cloudbase_init,

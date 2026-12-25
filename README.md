@@ -108,3 +108,5 @@ Other Windows Server catalog entries are preview targets and require matching dr
 | `tmp/<build-id>/` | Build staging, including Packer's cache, provisioning ISO, variables, and guest boot checks. Successful build records move to `outputs/.records/`. Failed and cancelled run logs stay under `tmp/`. |
 
 Keep `inputs/images/`, `tmp/`, and `outputs/` on the same filesystem so Image Factory can publish downloads and finished images by rename. Packer plugins are installed in Packer's normal plugin directory, configurable with `PACKER_PLUGIN_PATH`.
+
+When upgrading an existing checkout, finish running builds before switching CLI versions. Put new source files in `inputs/images/linux/` or `inputs/images/windows/`. If you move a source file there from the top level of `inputs/images/` and keep its filename, saved recipes can still resolve it. Build and download commands can reuse existing cached media when its checksum matches.
