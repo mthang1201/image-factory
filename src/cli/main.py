@@ -286,16 +286,27 @@ def build(
         local_packages = []
         if source_file is not None and adapter not in WINDOWS_RELEASES:
             suffix = ".rpm" if adapter in RPM_DISTROS else ".deb"
-            local_packages = [path.relative_to(project).as_posix()
-                              for path in discover(project, f"{PACKAGES_DIR}/guest", {suffix})]
-            typer.echo(f"Found {len(local_packages)} local {suffix} files in {PACKAGES_DIR}/guest/", err=True)
+            folder = f"{PACKAGES_DIR}/guest"
+            target = f"{folder}/{adapter}-{architecture or 'amd64'}"
+            short = target.replace("/rocky-linux-", "/rocky-")
+            if not (project / target).is_dir() and (project / short).is_dir():
+                target = short
+            if (project / target).is_dir():
+                folder, found = target, discover(project, target, {suffix})
+            else:
+                # Other subfolders belong to other releases.
+                found = [path for path in discover(project, folder, {suffix}) if path.parent == project / folder]
+            local_packages = [path.relative_to(project).as_posix() for path in found]
+            typer.echo(f"Found {len(local_packages)} local {suffix} files in {folder}/", err=True)
 
         defaults = Resources()
         recipe = Recipe.model_validate({
             "schema_version": 1, "name": name or adapter, "version": version,
             "source": starting_image, "adapter": adapter, "architecture": architecture,
             "customization": {"components": component or [], "packages": package or [],
-                              "local_packages": local_packages},
+                              "local_packages": local_packages,
+                              "local_packages_on_demand": bool(local_packages and (package or component)
+                                                               and adapter not in RPM_DISTROS)},
             "output": {"format": output_format}, "windows": windows,
             "build": {
                 "cpus": cpus if cpus is not None else defaults.cpus,

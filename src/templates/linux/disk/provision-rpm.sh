@@ -11,6 +11,20 @@ test "$IMAGE_FACTORY_ARCHITECTURE" != arm64 || expected_arch=aarch64
 test "$(rpm --eval '%{_arch}')" = "$expected_arch"
 
 inputs=/tmp/image-factory-inputs
+disable=
+erase=
+set -- "$inputs"/*.rpm
+# Without a repository, install only the local packages supplied to the build.
+if test -f "$1" && ! sudo dnf -q --setopt='*.skip_if_unavailable=False' --setopt='*.retries=2' makecache; then
+    if test -e "$inputs/update"; then
+        echo "DNF repositories are unreachable and this build needs them" >&2
+        exit 1
+    fi
+    echo "DNF repositories are unreachable; installing from local packages only" >&2
+    disable=--disablerepo=*
+    # Full packages replace their minimal variants, such as curl-minimal.
+    erase=--allowerasing
+fi
 if test -e "$inputs/update"; then
     sudo dnf -y upgrade
 fi
@@ -27,7 +41,7 @@ for rpm_file in "$inputs"/*.rpm; do
         set -- "$@" "$rpm_file"
     fi
 done
-sudo dnf -y install "$@"
+sudo dnf ${disable:+"$disable"} -y install $erase "$@"
 
 record_package() {
     name=$1

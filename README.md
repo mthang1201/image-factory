@@ -32,7 +32,7 @@ image-factory doctor
 
 Run `source inputs/packages/host/activate.sh` in each new Bash session to activate the virtual environment and make Packer and its plugin available. Run `image-factory` to open the terminal menu. Set `IMAGE_FACTORY_ROOT` to the absolute checkout path when running from elsewhere. Image Factory uses KVM when available and falls back to QEMU software emulation. For arm64 builds, install `qemu-system-aarch64` and AArch64 UEFI firmware. Set `IMAGE_FACTORY_ARM_FIRMWARE` to the firmware file when needed.
 
-Keep local packages to install in the image in `inputs/packages/guest/`. Use `.deb` for APT guests, `.rpm` for DNF guests, or `.msi` for Windows. Prepare the installation media and any guest package repositories needed by the offline build.
+Keep local packages to install in the image in `inputs/packages/guest/`. Use `.deb` for APT guests, `.rpm` for DNF guests, or `.msi` for Windows. To keep Linux packages for several releases, use subfolders named `<adapter>-<architecture>`, such as `ubuntu-24.04-amd64`. Prepare the installation media and any guest package repositories needed by the offline build.
 
 Python CLI and TUI code lives in `src/cli/`. Packer templates live in `src/templates/`, and component definitions live in `src/components/`.
 

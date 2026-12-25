@@ -151,6 +151,8 @@ class Customization(StrictModel):
     components: list[Slug] = Field(default_factory=list)
     packages: list[Package] = Field(default_factory=list)
     local_packages: list[str | LocalPackage] = Field(default_factory=list)
+    # Treat local DEBs as a repository: install only the named packages and their dependencies.
+    local_packages_on_demand: StrictBool = False
     update_os: StrictBool = False
 
 

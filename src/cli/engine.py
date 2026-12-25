@@ -466,6 +466,8 @@ def prepare_inputs(root, plan, scratch):
     (inputs / "packages").write_text("\n".join(plan.packages) + "\n")
     if plan.recipe.customization.update_os:
         (inputs / "update").touch()
+    if plan.recipe.customization.local_packages_on_demand:
+        (inputs / "on-demand").touch()
     suffix = "rpm" if plan.recipe.adapter in RPM_DISTROS else "deb"
     for index, package in enumerate(plan.local_packages):
         staged = inputs / f"package-{index}.{suffix}"
