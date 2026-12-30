@@ -1,7 +1,11 @@
 #!/bin/sh
 set -eu
 if command -v cloud-init >/dev/null 2>&1; then
-    sudo cloud-init status --wait
+    rc=0
+    sudo cloud-init status --wait || rc=$?
+    if test "$rc" -ne 0 && test "$rc" -ne 2; then
+        exit "$rc"
+    fi
 fi
 if command -v dnf >/dev/null 2>&1; then
     pkg_mgr=dnf

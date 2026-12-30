@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
-sudo cloud-init status --wait
+rc=0
+sudo cloud-init status --wait || rc=$?
+if test "$rc" -ne 0 && test "$rc" -ne 2; then
+    exit "$rc"
+fi
 command -v apt-get >/dev/null 2>&1
 command -v dpkg-query >/dev/null 2>&1
 . /etc/os-release

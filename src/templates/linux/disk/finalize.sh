@@ -29,9 +29,13 @@ case "$clean_help" in
         fi
         rm -rf /var/lib/cloud/seed
         rm -f /etc/netplan/50-cloud-init.yaml /etc/network/interfaces.d/50-cloud-init.cfg
-        : > /etc/machine-id
         ;;
 esac
+rm -f /var/lib/dbus/machine-id
+: > /etc/machine-id
+if test -d /var/lib/dbus; then
+    ln -s /etc/machine-id /var/lib/dbus/machine-id
+fi
 rm -f /etc/ssh/ssh_host_* /var/lib/systemd/random-seed
 sync
 systemctl poweroff

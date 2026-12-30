@@ -136,9 +136,16 @@ def boot(image, directory, disk_format, packages, firmware, *,
         # SSH passes its remote command through the guest shell.
         remote = shlex.join(["sudo", "sh", "-s", "--", instance, key_material,
                              username, family, *packages])
-        result = subprocess.run(ssh + [remote],
-                                input=script, text=True, stdout=subprocess.PIPE,
-                                check=True, timeout=180)
+        while True:
+            result = subprocess.run(ssh + [remote],
+                                    input=script, text=True, stdout=subprocess.PIPE,
+                                    timeout=180)
+            if result.returncode == 0:
+                break
+            if result.returncode == 255 and vm.poll() is None and time.monotonic() < deadline:
+                time.sleep(2)
+                continue
+            result.check_returncode()
         machine, host_key = result.stdout.strip().splitlines()
         if not re.fullmatch(r"[0-9a-f]{32}", machine) or not host_key.startswith("SHA256:"):
             raise ValueError("Invalid machine ID or SSH host fingerprint")
