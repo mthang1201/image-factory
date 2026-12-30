@@ -3,19 +3,52 @@ set -eu
 if command -v cloud-init >/dev/null 2>&1; then
     sudo cloud-init status --wait
 fi
-command -v dnf >/dev/null 2>&1
+if command -v dnf >/dev/null 2>&1; then
+    pkg_mgr=dnf
+elif command -v yum >/dev/null 2>&1; then
+    pkg_mgr=yum
+else
+    echo "Neither dnf nor yum is available" >&2
+    exit 1
+fi
 command -v rpm >/dev/null 2>&1
 . /etc/os-release
 case " ${ID:-} ${ID_LIKE:-} " in
     *" rhel "*|*" fedora "*|*" centos "*) ;;
     *)
-        echo "Expected a DNF/RHEL-family guest, got ${ID:-unknown}" >&2
+        echo "Expected a DNF/YUM/RHEL-family guest, got ${ID:-unknown}" >&2
         exit 1
         ;;
 esac
 expected_arch=x86_64
 test "$IMAGE_FACTORY_ARCHITECTURE" != arm64 || expected_arch=aarch64
 test "$(rpm --eval '%{_arch}')" = "$expected_arch"
+
+rewrite_centos_eol_repos() {
+    case "${ID:-}:${VERSION_ID:-}" in
+        centos:7|centos:7.*|centos:8|centos:8.*) ;;
+        *) return 0 ;;
+    esac
+    for repo_file in /etc/yum.repos.d/CentOS-*.repo; do
+        if test -f "$repo_file" && grep -qs '^[[:space:]]*mirrorlist=.*mirrorlist\.centos\.org' "$repo_file"; then
+            sudo sed -i \
+                -e '/^[[:space:]]*mirrorlist=.*mirrorlist\.centos\.org/s/^/#/' \
+                -e 's|^[[:space:]]*#[[:space:]]*baseurl=http://mirror\.centos\.org/|baseurl=https://vault.centos.org/|' \
+                -e 's|^[[:space:]]*#[[:space:]]*baseurl=https://mirror\.centos\.org/|baseurl=https://vault.centos.org/|' \
+                -e 's|^[[:space:]]*baseurl=http://mirror\.centos\.org/|baseurl=https://vault.centos.org/|' \
+                -e 's|^[[:space:]]*baseurl=https://mirror\.centos\.org/|baseurl=https://vault.centos.org/|' \
+                "$repo_file"
+        fi
+    done
+}
+
+rpm_makecache() {
+    if test "$pkg_mgr" = dnf; then
+        sudo dnf -q --setopt='*.skip_if_unavailable=False' --setopt='*.retries=2' makecache
+    else
+        sudo yum -q --setopt=skip_if_unavailable=0 --setopt=retries=2 makecache fast
+    fi
+}
 
 inputs=/tmp/image-factory-inputs
 mode=auto
@@ -36,26 +69,32 @@ case "$mode" in
         echo "Package mode is offline; installing from local packages only" >&2
         disable=--disablerepo=*
         # Full packages replace their minimal variants, such as curl-minimal.
-        erase=--allowerasing
+        if test "$pkg_mgr" = dnf; then
+            erase=--allowerasing
+        fi
         ;;
     online)
-        if ! sudo dnf -q --setopt='*.skip_if_unavailable=False' --setopt='*.retries=2' makecache; then
-            echo "DNF repositories are unreachable and package mode is online" >&2
+        rewrite_centos_eol_repos
+        if ! rpm_makecache; then
+            echo "$pkg_mgr repositories are unreachable and package mode is online" >&2
             exit 1
         fi
         ;;
     auto)
         use_local=1
+        rewrite_centos_eol_repos
         # Without a repository, install only the local packages supplied to the build.
-        if test -f "$1" && ! sudo dnf -q --setopt='*.skip_if_unavailable=False' --setopt='*.retries=2' makecache; then
+        if test -f "$1" && ! rpm_makecache; then
             if test -e "$inputs/update"; then
-                echo "DNF repositories are unreachable and this build needs them" >&2
+                echo "$pkg_mgr repositories are unreachable and this build needs them" >&2
                 exit 1
             fi
-            echo "DNF repositories are unreachable; installing from local packages only" >&2
+            echo "$pkg_mgr repositories are unreachable; installing from local packages only" >&2
             disable=--disablerepo=*
             # Full packages replace their minimal variants, such as curl-minimal.
-            erase=--allowerasing
+            if test "$pkg_mgr" = dnf; then
+                erase=--allowerasing
+            fi
         fi
         ;;
     *)
@@ -64,11 +103,12 @@ case "$mode" in
         ;;
 esac
 if test -e "$inputs/update"; then
-    sudo dnf -y upgrade
+    sudo "$pkg_mgr" -y upgrade
 fi
 
 set --
 while IFS= read -r package; do
+    test -n "$package" || continue
     case "$package" in
         *=*) set -- "$@" "${package%%=*}-${package#*=}" ;;
         *) set -- "$@" "$package" ;;
@@ -81,7 +121,9 @@ if test "$use_local" = 1; then
         fi
     done
 fi
-sudo dnf ${disable:+"$disable"} -y install $erase "$@"
+if test "$#" -gt 0; then
+    sudo "$pkg_mgr" ${disable:+"$disable"} -y install $erase "$@"
+fi
 
 record_package() {
     name=$1
@@ -96,6 +138,7 @@ record_package() {
 }
 
 while IFS= read -r package; do
+    test -n "$package" || continue
     case "$package" in
         *=*) record_package "${package%%=*}" "${package#*=}" ;;
         *) record_package "$package" '' ;;

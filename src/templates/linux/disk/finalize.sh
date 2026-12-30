@@ -6,6 +6,8 @@ userdel --remove --force factory-build
 rm -f /etc/sudoers.d/90-cloud-init-users /etc/sudoers.d/91-image-factory /root/.ssh/authorized_keys
 if command -v dnf >/dev/null 2>&1; then
     dnf clean all
+elif command -v yum >/dev/null 2>&1; then
+    yum clean all
 else
     apt-get clean
     rm -rf /var/lib/apt/lists/*
