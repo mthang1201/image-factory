@@ -16,8 +16,8 @@ import yaml
 
 from .artifacts import artifact_name, directory, lock, output_path, record_directory, released_image
 from .config import (ARTIFACT_DIR, COMPONENTS_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, TEMP_DIR, WINDOWS_RELEASES,
-                     PACKAGES_DIR, RPM_DISTROS, WINDOWS_MEDIA_DIRS, Component, Recipe, Resources, catalog, download_releases, input_path, local_source_path,
-                     load_yaml, lookup, presets, resolve)
+                     PACKAGES_DIR, RPM_DISTROS, WINDOWS_MEDIA_DIRS, Component, Recipe, Resources,
+                     catalog, download_releases, input_path, local_source_path, load_yaml, lookup, presets, resolve)
 from .download_queue import download_image
 from .engine import (GIB, WINDOWS_DISK_RESERVE, WINDOWS_OVERLAY_MIN, cancellation,
                      doctor as check_host, resources, run_build, verify_artifact)
@@ -227,6 +227,7 @@ def build(
     disk_size_gib: Annotated[int | None, typer.Option(help="Output disk capacity in GiB.")] = None,
     component: Annotated[list[str] | None, typer.Option(help="Optional component. Repeat to add several.")] = None,
     package: Annotated[list[str] | None, typer.Option(help="Linux packages, separated by spaces or commas.")] = None,
+    package_mode: Annotated[str, typer.Option(help="Linux package mode: auto, online, or offline.")] = "auto",
     edition: Annotated[str | None, typer.Option(help="Windows edition, such as ServerStandardEval.")] = None,
     image_index: Annotated[int | None, typer.Option(help="Windows WIM image index.")] = None,
     virtio_iso: Annotated[Path | None, typer.Option(help="VirtIO ISO under inputs/images/windows/.")] = None,
@@ -284,13 +285,12 @@ def build(
             raise ValueError("Windows build options require a Windows Server adapter")
 
         local_packages = []
-        if source_file is not None and adapter not in WINDOWS_RELEASES:
+        if adapter not in WINDOWS_RELEASES and package_mode != "online" and (
+            source_file is not None or package_mode == "offline"
+        ):
             suffix = ".rpm" if adapter in RPM_DISTROS else ".deb"
             folder = f"{PACKAGES_DIR}/guest"
             target = f"{folder}/{adapter}-{architecture or 'amd64'}"
-            short = target.replace("/rocky-linux-", "/rocky-")
-            if not (project / target).is_dir() and (project / short).is_dir():
-                target = short
             if (project / target).is_dir():
                 folder, found = target, discover(project, target, {suffix})
             else:
@@ -306,7 +306,8 @@ def build(
             "customization": {"components": component or [], "packages": package or [],
                               "local_packages": local_packages,
                               "local_packages_on_demand": bool(local_packages and (package or component)
-                                                               and adapter not in RPM_DISTROS)},
+                                                               and adapter not in RPM_DISTROS),
+                              "package_mode": package_mode},
             "output": {"format": output_format}, "windows": windows,
             "build": {
                 "cpus": cpus if cpus is not None else defaults.cpus,

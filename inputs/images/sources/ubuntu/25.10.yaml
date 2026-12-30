@@ -17,7 +17,7 @@ iso:
 build_images:
   ubuntu-25.10-amd64-iso:
     title: Ubuntu 25.10 Installer ISO
-    adapter: ubuntu-25.10
+    adapter: ubuntu-autoinstall
     kind: iso
     format: iso
     architecture: amd64
@@ -27,7 +27,7 @@ build_images:
     preview: true
   ubuntu-25.10-amd64-disk:
     title: Ubuntu 25.10 Cloud Image
-    adapter: ubuntu-25.10
+    adapter: ubuntu-autoinstall
     kind: disk
     format: qcow2
     architecture: amd64
@@ -37,7 +37,7 @@ build_images:
     preview: true
   ubuntu-25.10-arm64-disk:
     title: Ubuntu 25.10 Cloud Image
-    adapter: ubuntu-25.10
+    adapter: ubuntu-autoinstall
     kind: disk
     format: qcow2
     architecture: arm64
@@ -47,7 +47,7 @@ build_images:
     preview: true
   ubuntu-25.10-arm64-iso:
     title: Ubuntu 25.10 Installer ISO
-    adapter: ubuntu-25.10
+    adapter: ubuntu-autoinstall
     kind: iso
     format: iso
     architecture: arm64

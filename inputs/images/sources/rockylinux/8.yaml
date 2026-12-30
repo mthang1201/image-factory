@@ -11,7 +11,7 @@ iso:
 build_images:
   rocky-linux-8-amd64-iso:
     title: Rocky Linux 8 Installer ISO
-    adapter: rocky-linux-8
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: amd64
@@ -21,7 +21,7 @@ build_images:
     preview: true
   rocky-linux-8-arm64-iso:
     title: Rocky Linux 8 Installer ISO
-    adapter: rocky-linux-8
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: arm64

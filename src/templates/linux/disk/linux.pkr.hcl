@@ -48,14 +48,9 @@ variable "architecture" {
   default = "amd64"
 }
 
-variable "guest_distro" {
+variable "guest_family" {
   type    = string
-  default = "ubuntu"
-}
-
-variable "guest_release" {
-  type    = string
-  default = "24.04"
+  default = "apt"
 }
 
 variable "output_format" {
@@ -143,7 +138,7 @@ build {
   }
 
   provisioner "shell" {
-    environment_vars = ["IMAGE_FACTORY_DISTRO=${var.guest_distro}", "IMAGE_FACTORY_RELEASE=${var.guest_release}", "IMAGE_FACTORY_ARCHITECTURE=${var.architecture}"]
+    environment_vars = ["IMAGE_FACTORY_FAMILY=${var.guest_family}", "IMAGE_FACTORY_ARCHITECTURE=${var.architecture}"]
     script           = var.package_manager == "dnf" ? "${path.root}/provision-rpm.sh" : "${path.root}/provision.sh"
   }
 

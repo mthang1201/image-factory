@@ -2,5 +2,5 @@ id: ruby
 title: Ruby
 description: Run Ruby scripts and applications.
 version: 1
-supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+supported_adapters: [ubuntu-autoinstall, debian-preseed, rhel-kickstart]
 packages: [ruby]

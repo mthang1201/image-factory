@@ -14,7 +14,7 @@ iso:
 build_images:
   ubuntu-20.04-amd64-disk:
     title: Ubuntu 20.04 Cloud Image
-    adapter: ubuntu-20.04
+    adapter: debian-preseed
     kind: disk
     format: qcow2
     architecture: amd64
@@ -24,7 +24,7 @@ build_images:
     preview: true
   ubuntu-20.04-amd64-iso:
     title: Ubuntu 20.04 Installer ISO
-    adapter: ubuntu-20.04
+    adapter: debian-preseed
     kind: iso
     format: iso
     architecture: amd64
@@ -34,7 +34,7 @@ build_images:
     preview: true
   ubuntu-20.04-arm64-iso:
     title: Ubuntu 20.04 Installer ISO
-    adapter: ubuntu-20.04
+    adapter: debian-preseed
     kind: iso
     format: iso
     architecture: arm64

@@ -19,7 +19,7 @@ iso:
 build_images:
   debian-12-amd64-iso:
     title: Debian 12 Installer ISO
-    adapter: debian-12
+    adapter: debian-preseed
     kind: iso
     format: iso
     architecture: amd64
@@ -29,7 +29,7 @@ build_images:
     preview: true
   debian-12-amd64-disk:
     title: Debian 12 Cloud Image
-    adapter: debian-12
+    adapter: debian-preseed
     kind: disk
     format: qcow2
     architecture: amd64
@@ -40,7 +40,7 @@ build_images:
     download_bytes: 347668480
   debian-12-arm64-iso:
     title: Debian 12 Installer ISO
-    adapter: debian-12
+    adapter: debian-preseed
     kind: iso
     format: iso
     architecture: arm64
@@ -50,7 +50,7 @@ build_images:
     preview: true
   debian-12-arm64-disk:
     title: Debian 12 Cloud Image
-    adapter: debian-12
+    adapter: debian-preseed
     kind: disk
     format: qcow2
     architecture: arm64

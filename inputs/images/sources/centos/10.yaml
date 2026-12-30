@@ -17,7 +17,7 @@ iso:
 build_images:
   centos-stream-10-amd64-iso:
     title: CentOS Stream 10 Installer ISO
-    adapter: centos-stream-10
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: amd64
@@ -28,7 +28,7 @@ build_images:
     install_repository: https://mirror.stream.centos.org/10-stream/BaseOS/x86_64/os/
   centos-stream-10-amd64-disk:
     title: CentOS Stream 10 Cloud Image
-    adapter: centos-stream-10
+    adapter: rhel-kickstart
     kind: disk
     format: qcow2
     architecture: amd64
@@ -38,7 +38,7 @@ build_images:
     preview: true
   centos-stream-10-arm64-disk:
     title: CentOS Stream 10 Cloud Image
-    adapter: centos-stream-10
+    adapter: rhel-kickstart
     kind: disk
     format: qcow2
     architecture: arm64
@@ -48,7 +48,7 @@ build_images:
     preview: true
   centos-stream-10-arm64-iso:
     title: CentOS Stream 10 Installer ISO
-    adapter: centos-stream-10
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: arm64

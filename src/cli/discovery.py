@@ -1,7 +1,8 @@
 """Find eligible input files and completed images."""
 
 from .artifacts import released_image
-from .config import ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_INPUT_DIR, IMAGE_SOURCES_DIR, LEGACY_ARTIFACT_DIR, LINUX_IMAGE_DIR
+from .config import (ARTIFACT_DIR, DISK_SUFFIXES, IMAGE_INPUT_DIR, IMAGE_SOURCES_DIR, LEGACY_ARTIFACT_DIR,
+                     LINUX_IMAGE_DIR, WINDOWS_RELEASES, normalize_adapter)
 
 
 def discover(project, folder, suffixes, *, exclude=None):
@@ -21,7 +22,7 @@ def local_images(project, *, linux_only=False):
     return discover(project, IMAGE_INPUT_DIR, suffixes, exclude=IMAGE_SOURCES_DIR)
 
 
-def previous_images(project, adapter=None):
+def previous_images(project, adapter=None, *, linux_only=False):
     artifacts = project / LEGACY_ARTIFACT_DIR
     flat = sorted(artifacts.glob("*")) if artifacts.resolve() == artifacts else []
     for path in [*flat, *discover(project, ARTIFACT_DIR, DISK_SUFFIXES)]:
@@ -29,7 +30,10 @@ def previous_images(project, adapter=None):
             continue
         try:
             manifest, _ = released_image(path, require_validated=True)
-            if adapter is None or manifest["source"]["adapter"] == adapter:
+            recorded = normalize_adapter(manifest["source"]["adapter"])
+            if linux_only and recorded in WINDOWS_RELEASES:
+                continue
+            if adapter is None or recorded == adapter:
                 yield path
         except (ValueError, OSError, KeyError):
             continue

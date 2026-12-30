@@ -42,14 +42,9 @@ variable "architecture" {
   default = "amd64"
 }
 
-variable "guest_distro" {
+variable "guest_family" {
   type    = string
-  default = "ubuntu"
-}
-
-variable "guest_release" {
-  type    = string
-  default = "24.04"
+  default = "apt"
 }
 
 variable "installer" {
@@ -150,9 +145,8 @@ source "qemu" "linux" {
         public_key         = trimspace(file("${var.work_dir}/build_key.pub"))
         install_repository = var.install_repository
         architecture       = var.architecture
-        dhcp_client        = var.guest_distro == "debian" && contains(["13", "14"], var.guest_release) ? "dhcpcd-base" : "isc-dhcp-client"
-        mirror_host        = var.guest_distro == "debian" ? "deb.debian.org" : local.arm ? "ports.ubuntu.com" : "archive.ubuntu.com"
-        mirror_path        = var.guest_distro == "debian" ? "/debian" : local.arm ? "/ubuntu-ports" : "/ubuntu"
+        ubuntu_mirror_host = local.arm ? "ports.ubuntu.com" : "archive.ubuntu.com"
+        ubuntu_mirror_path = local.arm ? "/ubuntu-ports" : "/ubuntu"
     })
   }
   qemuargs = concat([
@@ -203,7 +197,7 @@ build {
   }
 
   provisioner "shell" {
-    environment_vars = ["IMAGE_FACTORY_DISTRO=${var.guest_distro}", "IMAGE_FACTORY_RELEASE=${var.guest_release}", "IMAGE_FACTORY_ARCHITECTURE=${var.architecture}"]
+    environment_vars = ["IMAGE_FACTORY_FAMILY=${var.guest_family}", "IMAGE_FACTORY_ARCHITECTURE=${var.architecture}"]
     script           = var.installer == "kickstart" ? "${path.root}/../disk/provision-rpm.sh" : "${path.root}/../disk/provision.sh"
   }
 

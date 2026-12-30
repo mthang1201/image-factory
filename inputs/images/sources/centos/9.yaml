@@ -17,7 +17,7 @@ iso:
 build_images:
   centos-stream-9-20261130-amd64:
     title: CentOS Stream 9 Cloud Image (20261130)
-    adapter: centos-stream-9
+    adapter: rhel-kickstart
     kind: disk
     format: qcow2
     architecture: amd64
@@ -28,7 +28,7 @@ build_images:
   centos-stream-9-amd64:
     title: CentOS Stream 9 Cloud Image
     description: Start from the CentOS Stream 9 GenericCloud disk.
-    adapter: centos-stream-9
+    adapter: rhel-kickstart
     kind: disk
     format: qcow2
     architecture: amd64
@@ -38,7 +38,7 @@ build_images:
     download_bytes: 1277493248
   centos-stream-9-amd64-iso:
     title: CentOS Stream 9 Installer ISO
-    adapter: centos-stream-9
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: amd64
@@ -49,7 +49,7 @@ build_images:
     install_repository: https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/os/
   centos-stream-9-arm64-disk:
     title: CentOS Stream 9 Cloud Image
-    adapter: centos-stream-9
+    adapter: rhel-kickstart
     kind: disk
     format: qcow2
     architecture: arm64
@@ -59,7 +59,7 @@ build_images:
     preview: true
   centos-stream-9-arm64-iso:
     title: CentOS Stream 9 Installer ISO
-    adapter: centos-stream-9
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: arm64

@@ -2,6 +2,6 @@ id: vim
 title: Vim
 description: Edit files from the terminal.
 version: 1
-supported_adapters: [ubuntu-24.04, centos-stream-9, rocky-linux-9]
+supported_adapters: [ubuntu-autoinstall, debian-preseed, rhel-kickstart]
 packages: [vim]
 rpm_packages: [vim-enhanced]

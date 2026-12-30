@@ -44,14 +44,14 @@ def check_disk(info, expected_format=None, expected_size=None):
 
 
 def boot(image, directory, disk_format, packages, firmware, *,
-         rpm_distro=None, distro="ubuntu", release="", architecture="amd64", accelerator="kvm"):
+         family="apt", architecture="amd64", accelerator="kvm"):
     instance = f"iid-test-{uuid.uuid4()}"
     key = directory / "key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
                     "-f", key], check=True)
     public = key.with_suffix(".pub").read_text().strip()
     (directory / "meta-data").write_text(f"instance-id: {instance}\nlocal-hostname: factory-test\n")
-    username = "ubuntu" if distro == "ubuntu" and not rpm_distro else "factory-test"
+    username = "factory-test"
     (directory / "user-data").write_text(
         "#cloud-config\n"
         "users:\n"
@@ -119,7 +119,7 @@ def boot(image, directory, disk_format, packages, firmware, *,
         key_material = public.split()[1]
         # SSH passes its remote command through the guest shell.
         remote = shlex.join(["sudo", "sh", "-s", "--", instance, key_material,
-                             username, rpm_distro or distro, release, *packages])
+                             username, family, *packages])
         result = subprocess.run(ssh + [remote],
                                 input=script, text=True, stdout=subprocess.PIPE,
                                 check=True, timeout=180)

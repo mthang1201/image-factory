@@ -32,7 +32,7 @@ image-factory doctor
 
 Run `source inputs/packages/host/activate.sh` in each new Bash session to activate the virtual environment and make Packer and its plugin available. Run `image-factory` to open the terminal menu. Set `IMAGE_FACTORY_ROOT` to the absolute checkout path when running from elsewhere. Image Factory uses KVM when available and falls back to QEMU software emulation. For arm64 builds, install `qemu-system-aarch64` and AArch64 UEFI firmware. Set `IMAGE_FACTORY_ARM_FIRMWARE` to the firmware file when needed.
 
-Keep local packages to install in the image in `inputs/packages/guest/`. Use `.deb` for APT guests, `.rpm` for DNF guests, or `.msi` for Windows. To keep Linux packages for several releases, use subfolders named `<adapter>-<architecture>`, such as `ubuntu-24.04-amd64`. Prepare the installation media and any guest package repositories needed by the offline build.
+Keep local packages to install in the image in `inputs/packages/guest/`. Use `.deb` for APT guests (`ubuntu-autoinstall` and `debian-preseed`), `.rpm` for DNF guests (`rhel-kickstart`), or `.msi` for Windows. To keep Linux packages separated by family, use subfolders named `<adapter>-<architecture>`, such as `ubuntu-autoinstall-amd64`, `debian-preseed-amd64`, or `rhel-kickstart-amd64`. Use `--package-mode online` to install strictly from remote repositories or `--package-mode offline` to install strictly from local packages. Prepare the installation media and any guest package repositories needed by the offline build.
 
 Python CLI and TUI code lives in `src/cli/`. Packer templates live in `src/templates/`, and component definitions live in `src/components/`.
 
@@ -42,7 +42,7 @@ Python CLI and TUI code lives in `src/cli/`. Packer templates live in `src/templ
 image-factory build \
   --source-file inputs/images/linux/ubuntu-24.04.5-live-server-amd64.iso \
   --source-kind iso \
-  --adapter ubuntu-24.04 \
+  --adapter ubuntu-autoinstall \
   --architecture amd64 \
   --name ubuntu-24.04-server \
   --version 1.0.0 \
@@ -52,6 +52,8 @@ image-factory build \
   --disk-size-gib 14 \
   --format qcow2
 ```
+
+Use `--adapter ubuntu-autoinstall` for Ubuntu 22.04 and newer, `--adapter debian-preseed` for Debian and Ubuntu 20.04 or older, and `--adapter rhel-kickstart` for CentOS Stream, AlmaLinux, and Rocky Linux.
 
 ## Build Windows Server 2022
 

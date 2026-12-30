@@ -17,7 +17,7 @@ iso:
 build_images:
   ubuntu-24.04-minimal-amd64:
     title: Ubuntu 24.04 LTS Minimal Cloud Image
-    adapter: ubuntu-24.04
+    adapter: ubuntu-autoinstall
     kind: disk
     format: qcow2
     architecture: amd64
@@ -27,7 +27,7 @@ build_images:
     download_bytes: 244645888
   ubuntu-24.04.5-server-amd64-iso:
     title: Ubuntu Server 24.04.5 LTS Minimal Installer
-    adapter: ubuntu-24.04
+    adapter: ubuntu-autoinstall
     kind: iso
     format: iso
     architecture: amd64
@@ -38,7 +38,7 @@ build_images:
   ubuntu-24.04-amd64:
     title: Ubuntu 24.04 LTS Cloud Image
     description: Start from a preinstalled Ubuntu disk.
-    adapter: ubuntu-24.04
+    adapter: ubuntu-autoinstall
     kind: disk
     format: qcow2
     architecture: amd64
@@ -49,7 +49,7 @@ build_images:
   ubuntu-24.04-server-amd64-iso:
     title: Ubuntu Server 24.04.4 LTS Installer
     description: Install Ubuntu Server unattended from the official ISO.
-    adapter: ubuntu-24.04
+    adapter: ubuntu-autoinstall
     kind: iso
     format: iso
     architecture: amd64
@@ -59,7 +59,7 @@ build_images:
     download_bytes: 3405469696
   ubuntu-24.04-arm64-disk:
     title: Ubuntu 24.04 Cloud Image
-    adapter: ubuntu-24.04
+    adapter: ubuntu-autoinstall
     kind: disk
     format: qcow2
     architecture: arm64
@@ -69,7 +69,7 @@ build_images:
     preview: true
   ubuntu-24.04-arm64-iso:
     title: Ubuntu 24.04 Installer ISO
-    adapter: ubuntu-24.04
+    adapter: ubuntu-autoinstall
     kind: iso
     format: iso
     architecture: arm64

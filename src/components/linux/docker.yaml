@@ -2,5 +2,5 @@ id: docker
 title: Docker Engine
 description: Install Ubuntu's container engine.
 version: 1
-supported_adapters: [ubuntu-24.04]
+supported_adapters: [ubuntu-autoinstall, debian-preseed]
 packages: [docker.io]

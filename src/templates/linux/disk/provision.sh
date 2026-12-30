@@ -1,13 +1,16 @@
 #!/bin/sh
 set -eu
 sudo cloud-init status --wait
+command -v apt-get >/dev/null 2>&1
+command -v dpkg-query >/dev/null 2>&1
 . /etc/os-release
-test "$ID" = "$IMAGE_FACTORY_DISTRO"
-if test "$ID" = debian && test "$IMAGE_FACTORY_RELEASE" = 14 && test -z "${VERSION_ID:-}"; then
-    test "${VERSION_CODENAME:-}" = forky
-else
-    test "${VERSION_ID:-}" = "$IMAGE_FACTORY_RELEASE"
-fi
+case " ${ID:-} ${ID_LIKE:-} " in
+    *" debian "*|*" ubuntu "*) ;;
+    *)
+        echo "Expected an APT/Debian-family guest, got ${ID:-unknown}" >&2
+        exit 1
+        ;;
+esac
 test "$(dpkg --print-architecture)" = "$IMAGE_FACTORY_ARCHITECTURE"
 inputs=/tmp/image-factory-inputs
 apt_install() {
@@ -38,23 +41,58 @@ if test -e "$inputs/on-demand"; then
     echo "deb [trusted=yes] file:$repo ./" | sudo tee "$local_list" > /dev/null
 fi
 
+mode=auto
+if test -f "$inputs/package-mode"; then
+    mode=$(cat "$inputs/package-mode")
+fi
 download=
 sources=
-if ! sudo apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update; then
-    # Without a repository, only the local packages supplied to the build can be installed.
-    set -- "$inputs"/*.deb "$inputs"/repo/*.deb
-    if ! { test -f "$1" || test -f "$2"; } || test -e "$inputs/update"; then
-        echo "APT repositories are unreachable and this build needs them" >&2
+use_local=0
+case "$mode" in
+    offline)
+        set -- "$inputs"/*.deb "$inputs"/repo/*.deb
+        if ! { test -f "$1" || test -f "$2"; } || test -e "$inputs/update"; then
+            echo "Offline package mode requires local packages and cannot update the OS" >&2
+            exit 1
+        fi
+        use_local=1
+        echo "Package mode is offline; installing from local packages only" >&2
+        if test -e "$inputs/on-demand"; then
+            sources="-o Dir::Etc::sourcelist=$local_list -o Dir::Etc::sourceparts=-"
+            apt_install $sources update
+        else
+            download=--no-download
+        fi
+        ;;
+    online)
+        if ! sudo apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update; then
+            echo "APT repositories are unreachable and package mode is online" >&2
+            exit 1
+        fi
+        ;;
+    auto)
+        use_local=1
+        if ! sudo apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=2 update; then
+            # Without a repository, only the local packages supplied to the build can be installed.
+            set -- "$inputs"/*.deb "$inputs"/repo/*.deb
+            if ! { test -f "$1" || test -f "$2"; } || test -e "$inputs/update"; then
+                echo "APT repositories are unreachable and this build needs them" >&2
+                exit 1
+            fi
+            echo "APT repositories are unreachable; installing from local packages only" >&2
+            if test -e "$inputs/on-demand"; then
+                sources="-o Dir::Etc::sourcelist=$local_list -o Dir::Etc::sourceparts=-"
+                apt_install $sources update
+            else
+                download=--no-download
+            fi
+        fi
+        ;;
+    *)
+        echo "Unknown package mode: $mode" >&2
         exit 1
-    fi
-    echo "APT repositories are unreachable; installing from local packages only" >&2
-    if test -e "$inputs/on-demand"; then
-        sources="-o Dir::Etc::sourcelist=$local_list -o Dir::Etc::sourceparts=-"
-        apt_install $sources update
-    else
-        download=--no-download
-    fi
-fi
+        ;;
+esac
 if test -e "$inputs/update"; then
     apt_install -y upgrade
 fi
@@ -63,7 +101,7 @@ set --
 while IFS= read -r package; do
     set -- "$@" "$package"
 done < "$inputs/packages"
-if ! test -e "$inputs/on-demand"; then
+if test "$use_local" = 1 && ! test -e "$inputs/on-demand"; then
     for deb in "$inputs"/*.deb; do
         if test -f "$deb"; then
             set -- "$@" "$deb"

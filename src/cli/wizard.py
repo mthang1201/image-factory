@@ -11,18 +11,23 @@ from questionary.prompts.common import InquirerControl
 import typer
 import yaml
 
-from .artifacts import artifact_name
+from .artifacts import artifact_name, released_image
 from .config import (
     ARTIFACT_DIR, COMPONENTS_DIR, DISK_SUFFIXES, HOST_PACKAGES_DIR, IMAGE_SETTINGS, LINUX_IMAGE_DIR, MANDATORY, PACKAGES_DIR,
     RPM_DISTROS, WINDOWS_RELEASES, Component, Digest, Package, Recipe, Slug,
-    catalog, check_url, download_releases, input_path, presets, release_images, resolve,
+    catalog, check_url, download_releases, input_path, normalize_adapter, presets, release_images, resolve,
 )
 from .discovery import discover, local_images, previous_images
 from .download_queue import download_queue
 from .saved_software import SavedSoftware, load_preset, preset_names, save_preset
 
 
-ADAPTER = "ubuntu-24.04"
+ADAPTER = "ubuntu-autoinstall"
+LINUX_ADAPTER_CHOICES = (
+    ("Ubuntu 22.04+ (autoinstall)", "ubuntu-autoinstall"),
+    ("Debian / Ubuntu 20.04 and older (preseed)", "debian-preseed"),
+    ("RHEL / CentOS / Rocky / AlmaLinux (kickstart)", "rhel-kickstart"),
+)
 BACK = object()
 CHOICE = questionary.Choice
 STYLE = questionary.Style([
@@ -174,7 +179,10 @@ class Setup:
     def adapter(self):
         if self.source["mode"] == "catalog" and self.source.get("catalog_id"):
             return self.images[self.source["catalog_id"]].adapter
-        return ADAPTER
+        if self.source["mode"] == "previous" and self.source.get("previous_path"):
+            manifest, _ = released_image(self.project / self.source["previous_path"], require_validated=True)
+            return normalize_adapter(manifest["source"]["adapter"])
+        return self.source.get("adapter", ADAPTER)
 
     def set_software_defaults(self):
         adapter = self.adapter
@@ -360,10 +368,10 @@ class Setup:
             CHOICE("Browse image downloads", ("downloads", None),
                    description="Look up image URLs and checksums by distribution and architecture."),
             CHOICE("Local file", ("local", None), description=f"Use a Linux disk or ISO from {LINUX_IMAGE_DIR}/."),
-            CHOICE("Download URL", ("url", None), description="Use an Ubuntu HTTPS URL and SHA-256 checksum."),
+            CHOICE("Download URL", ("url", None), description="Use an approved Linux HTTPS URL and SHA-256 checksum."),
             CHOICE("Previous build", ("previous", None),
-                   disabled=None if next(previous_images(self.project, ADAPTER), None) else "No validated Ubuntu builds",
-                   description="Use a validated Ubuntu image."),
+                   disabled=None if next(previous_images(self.project, linux_only=True), None) else "No validated Linux builds",
+                   description="Use a validated Linux image."),
         ]
         choices.extend(CHOICE(guide.title, ("guide", key), description=guide.description)
                        for key, guide in self.guides.items())
@@ -417,8 +425,10 @@ class Setup:
     def source_steps(self, draft):
         steps = []
         mode = draft["mode"]
+        adapter_choices = [CHOICE(label, value) for label, value in LINUX_ADAPTER_CHOICES]
         if mode == "url":
             steps.extend([
+                ("adapter", lambda: select("Linux adapter", adapter_choices, draft.get("adapter", self.adapter))),
                 ("url_kind", lambda: select("File type", [CHOICE("Bootable disk image", "disk"),
                                                         CHOICE("Installation ISO", "iso")],
                                             draft.get("url_kind", "disk"))),
@@ -426,12 +436,13 @@ class Setup:
                 ("url_sha256", lambda: self.checksum(draft.get("url_sha256", ""))),
             ])
         elif mode == "previous":
-            previous = [str(path.relative_to(self.project)) for path in previous_images(self.project, ADAPTER)]
+            previous = [str(path.relative_to(self.project)) for path in previous_images(self.project, linux_only=True)]
             if not previous:
-                raise ValueError("No validated Ubuntu builds are available.")
-            steps.append(("previous_path", lambda: select("Validated Ubuntu image", previous,
+                raise ValueError("No validated Linux builds are available.")
+            steps.append(("previous_path", lambda: select("Validated Linux image", previous,
                                                          draft.get("previous_path"))))
         else:
+            steps.append(("adapter", lambda: select("Linux adapter", adapter_choices, draft.get("adapter", self.adapter))))
             local = [str(path.relative_to(self.project)) for path in local_images(self.project, linux_only=True)]
             local_choice = draft.get("local_choice")
             if local:

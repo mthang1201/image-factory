@@ -11,7 +11,7 @@ iso:
 build_images:
   rocky-linux-10-amd64-iso:
     title: Rocky Linux 10 Installer ISO
-    adapter: rocky-linux-10
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: amd64
@@ -21,7 +21,7 @@ build_images:
     preview: true
   rocky-linux-10-arm64-iso:
     title: Rocky Linux 10 Installer ISO
-    adapter: rocky-linux-10
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: arm64

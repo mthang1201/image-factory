@@ -13,22 +13,28 @@ if grep -qs factory-build /etc/sudoers.d/90-cloud-init-users ||
     echo "Build sudo rule or cloud-init instance survived generalization" >&2
     exit 1
 fi
-distro=$4
+family=$4
 . /etc/os-release
-test "$ID" = "$distro"
-if test -n "$5"; then
-    case "$distro" in
-        ubuntu) test "${VERSION_ID:-}" = "$5" ;;
-        debian)
-            if test "$5" = 14 && test -z "${VERSION_ID:-}"; then
-                test "${VERSION_CODENAME:-}" = forky
-            else
-                test "${VERSION_ID:-}" = "$5"
-            fi
-            ;;
-        *) test "${VERSION_ID%%.*}" = "$5" ;;
-    esac
-fi
+case "$family" in
+    apt)
+        command -v dpkg-query >/dev/null 2>&1
+        case " ${ID:-} ${ID_LIKE:-} " in
+            *" debian "*|*" ubuntu "*) ;;
+            *) echo "Expected an APT/Debian-family guest, got ${ID:-unknown}" >&2; exit 1 ;;
+        esac
+        ;;
+    dnf)
+        command -v rpm >/dev/null 2>&1
+        case " ${ID:-} ${ID_LIKE:-} " in
+            *" rhel "*|*" fedora "*|*" centos "*) ;;
+            *) echo "Expected a DNF/RHEL-family guest, got ${ID:-unknown}" >&2; exit 1 ;;
+        esac
+        ;;
+    *)
+        echo "Unknown guest package family: $family" >&2
+        exit 1
+        ;;
+esac
 for key_file in /root/.ssh/authorized_keys "/home/$3/.ssh/authorized_keys"; do
     case "$key_file" in
         /root/*) expected_key= ;;
@@ -43,10 +49,10 @@ for key_file in /root/.ssh/authorized_keys "/home/$3/.ssh/authorized_keys"; do
         exit 1
     fi
 done
-shift 5
+shift 4
 for requested in cloud-init qemu-guest-agent "$@"; do
     package=${requested%%=*}
-    if test "$distro" = ubuntu || test "$distro" = debian; then
+    if test "$family" = apt; then
         test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed
         installed=$(dpkg-query -W -f='${Version}' "$package")
     else

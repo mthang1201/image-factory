@@ -11,7 +11,7 @@ iso:
 build_images:
   almalinux-10-amd64-iso:
     title: AlmaLinux 10 Installer ISO
-    adapter: almalinux-10
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: amd64
@@ -21,7 +21,7 @@ build_images:
     preview: true
   almalinux-10-arm64-iso:
     title: AlmaLinux 10 Installer ISO
-    adapter: almalinux-10
+    adapter: rhel-kickstart
     kind: iso
     format: iso
     architecture: arm64

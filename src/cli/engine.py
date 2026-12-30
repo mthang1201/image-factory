@@ -22,7 +22,7 @@ import yaml
 from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
 from .config import (ARTIFACT_DIR, CACHE_DIR, DISK_SUFFIXES, LEGACY_CACHE_DIR, LINUX_IMAGE_DIR, OUTPUT_DIRS, TEMP_DIR,
                      TEMPLATES_DIR, WINDOWS_IMAGE_DIR, CatalogSource, LocalSource, Resolution, RPM_DISTROS, WINDOWS,
-                     WINDOWS_RELEASES, check_url, download_releases, linux_installer)
+                     WINDOWS_RELEASES, check_url, download_releases, linux_installer, normalize_adapter)
 from .progress import heartbeat, report
 from .validation import boot, check_disk, disk_info, sha256, validate
 from .windows import boot_windows, prepare_windows, windows_cpu
@@ -468,6 +468,8 @@ def prepare_inputs(root, plan, scratch):
         (inputs / "update").touch()
     if plan.recipe.customization.local_packages_on_demand:
         (inputs / "on-demand").touch()
+    if plan.recipe.customization.package_mode != "auto":
+        (inputs / "package-mode").write_text(f"{plan.recipe.customization.package_mode}\n")
     suffix = "rpm" if plan.recipe.adapter in RPM_DISTROS else "deb"
     for index, package in enumerate(plan.local_packages):
         staged = inputs / f"package-{index}.{suffix}"
@@ -563,9 +565,9 @@ def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmw
             "identity_fields": ("instance_id", "hostname", "machine_sid"),
         }
     elif adapter:
-        distro, release = adapter.rsplit("-", 1)
-        options["boot_guest"] = partial(boot, distro=RPM_DISTROS.get(adapter, distro), release=release,
-                                        rpm_distro=RPM_DISTROS.get(adapter), architecture=architecture,
+        canonical = normalize_adapter(adapter)
+        family = "dnf" if canonical in RPM_DISTROS else "apt"
+        options["boot_guest"] = partial(boot, family=family, architecture=architecture,
                                         accelerator=accelerator)
     return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
                     firmware=firmware, expected_digest=expected_digest,
@@ -635,12 +637,11 @@ def run_build(root, plan):
                                           efi_firmware_code=windows["efi_firmware_code"],
                                           efi_firmware_vars=windows["efi_firmware_vars"])
                 else:
-                    distro, release = recipe.adapter.rsplit("-", 1)
                     rpm = recipe.adapter in RPM_DISTROS
+                    family = "dnf" if rpm else "apt"
                     guest_vars = {
                         "inputs_dir": str(prepare_inputs(root, plan, scratch)),
-                        "guest_distro": RPM_DISTROS.get(recipe.adapter, distro),
-                        "guest_release": release,
+                        "guest_family": family,
                         "architecture": architecture,
                         "accelerator": accelerator,
                     }
@@ -648,7 +649,7 @@ def run_build(root, plan):
                         guest_vars.update(installer=linux_installer(recipe.adapter),
                                           install_repository=plan.source.get("install_repository", ""))
                     else:
-                        guest_vars["package_manager"] = "dnf" if rpm else "apt"
+                        guest_vars["package_manager"] = family
                 recipe.source.sha256 = plan.source["sha256"]
                 if isinstance(recipe.source, LocalSource):
                     recipe.source.path = plan.source["path"]

@@ -17,16 +17,27 @@ Digest = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
 Package = Annotated[str, StringConstraints(
     pattern=r"^[a-z0-9][a-z0-9+.-]*(?::amd64)?(?:=[a-zA-Z0-9][a-zA-Z0-9.+:~\-]*)?$"
 )]
+LINUX_ADAPTERS = ("ubuntu-autoinstall", "debian-preseed", "rhel-kickstart")
+RPM_ADAPTERS = frozenset({"rhel-kickstart"})
 Adapter = Literal[
-    "ubuntu-16.04", "ubuntu-18.04", "ubuntu-20.04", "ubuntu-22.04", "ubuntu-24.04",
-    "ubuntu-25.10", "ubuntu-26.04", "ubuntu-26.10",
-    "debian-12", "debian-13", "debian-14",
-    "centos-stream-9", "centos-stream-10",
-    "almalinux-8", "almalinux-9", "almalinux-10",
-    "rocky-linux-8", "rocky-linux-9", "rocky-linux-10",
+    "ubuntu-autoinstall", "debian-preseed", "rhel-kickstart",
     "windows-server-2012", "windows-server-2012-r2", "windows-server-2016", "windows-server-2019",
     "windows-server-2022", "windows-server-2025",
 ]
+LEGACY_LINUX_ADAPTERS = {
+    **dict.fromkeys(("ubuntu-22.04", "ubuntu-24.04", "ubuntu-25.10", "ubuntu-26.04", "ubuntu-26.10"),
+                    "ubuntu-autoinstall"),
+    **dict.fromkeys(("debian-12", "debian-13", "debian-14", "ubuntu-16.04", "ubuntu-18.04", "ubuntu-20.04"),
+                    "debian-preseed"),
+    **dict.fromkeys(("centos-stream-9", "centos-stream-10",
+                     "almalinux-8", "almalinux-9", "almalinux-10",
+                     "rocky-linux-8", "rocky-linux-9", "rocky-linux-10"),
+                    "rhel-kickstart"),
+}
+
+
+def normalize_adapter(adapter):
+    return LEGACY_LINUX_ADAPTERS.get(adapter, adapter)
 DiskFormat = Literal["qcow2", "raw", "vdi", "vmdk"]
 DiskOutput = Literal[DiskFormat, "img"]
 DISK_FORMATS = get_args(DiskFormat)
@@ -52,6 +63,7 @@ SourceKind = Literal["disk", "iso"]
 SourceFormat = Literal[DiskFormat, "iso"]
 Architecture = Literal["amd64", "arm64"]
 Firmware = Literal["bios", "uefi"]
+PackageMode = Literal["auto", "online", "offline"]
 MANDATORY = ["cloud-init", "qemu-guest-agent"]
 WINDOWS = "windows-server-2022"
 WINDOWS_RELEASES = {
@@ -62,9 +74,7 @@ WINDOWS_RELEASES = {
     WINDOWS: ("20348", "2k22"),
     "windows-server-2025": ("26100", "2k25"),
 }
-RPM_DISTROS = {adapter: adapter.split("-")[0] for adapter in get_args(Adapter)
-               if adapter.startswith(("centos-", "rocky-", "almalinux-"))}
-LEGACY_UBUNTU = {"ubuntu-16.04", "ubuntu-18.04", "ubuntu-20.04"}
+RPM_DISTROS = RPM_ADAPTERS
 WINDOWS_COMPONENTS = ["virtio", "cloudbase-init", "qemu-guest-agent"]
 
 
@@ -153,6 +163,7 @@ class Customization(StrictModel):
     local_packages: list[str | LocalPackage] = Field(default_factory=list)
     # Treat local DEBs as a repository: install only the named packages and their dependencies.
     local_packages_on_demand: StrictBool = False
+    package_mode: PackageMode = "auto"
     update_os: StrictBool = False
 
 
@@ -191,16 +202,22 @@ class Recipe(StrictModel):
     @model_validator(mode="before")
     @classmethod
     def expand_legacy_profile(cls, data):
-        if not isinstance(data, dict) or "profile" not in data:
+        if not isinstance(data, dict):
             return data
         recipe = data.copy()
+        if isinstance(recipe.get("adapter"), str) and "resolved" in recipe:
+            recipe["adapter"] = normalize_adapter(recipe["adapter"])
+        if "profile" not in recipe:
+            return recipe
         profile = recipe.pop("profile")
         if profile is None:
             return recipe
+        if isinstance(recipe.get("adapter"), str):
+            recipe["adapter"] = normalize_adapter(recipe["adapter"])
         adapters = {
-            "cloud-base": ("ubuntu-24.04", "centos-stream-9", "rocky-linux-9"),
-            "custom": ("ubuntu-24.04",),
-            "developer": ("ubuntu-24.04",),
+            "cloud-base": ("ubuntu-autoinstall", "rhel-kickstart"),
+            "custom": ("ubuntu-autoinstall",),
+            "developer": ("ubuntu-autoinstall",),
             "windows-base": WINDOWS_RELEASES,
         }
         if not isinstance(profile, str) or recipe.get("adapter") not in adapters.get(profile, ()):
@@ -456,7 +473,7 @@ def local_source_path(root, reference, adapter, kind):
 def linux_installer(adapter):
     if adapter in RPM_DISTROS:
         return "kickstart"
-    if adapter.startswith("debian-") or adapter in LEGACY_UBUNTU:
+    if adapter == "debian-preseed":
         return "preseed"
     return "autoinstall"
 
@@ -490,7 +507,7 @@ def resolve(root, recipe):
         if any(path.is_relative_to(root / folder) for folder in OUTPUT_DIRS):
             from .artifacts import output_path, released_image
             manifest, image = released_image(output_path(root, path), require_validated=True)
-            if manifest["source"]["adapter"] != recipe.adapter:
+            if normalize_adapter(manifest["source"]["adapter"]) != recipe.adapter:
                 raise ValueError("Previous output is incompatible with the recipe adapter")
             if image != path:
                 raise ValueError("Select the published image file from a completed output")
@@ -582,6 +599,9 @@ def resolve(root, recipe):
             merged[name] = package
 
     local = {}
+    package_mode = recipe.customization.package_mode
+    if windows and package_mode != "auto":
+        raise ValueError("package_mode applies only to Linux builds")
     for item in recipe.customization.local_packages:
         item = LocalPackage(path=item) if isinstance(item, str) else item
         if windows and not item.sha256:
@@ -594,6 +614,13 @@ def resolve(root, recipe):
         if ref in local and local[ref].sha256 != item.sha256:
             raise ValueError(f"Conflicting checksums for {ref}")
         local[ref] = LocalPackage(path=ref, sha256=item.sha256)
+    if package_mode == "online" and local:
+        raise ValueError("Online package mode cannot be used with local_packages")
+    if package_mode == "offline":
+        if recipe.customization.update_os:
+            raise ValueError("Offline package mode cannot be combined with update_os")
+        if not local:
+            raise ValueError(f"Offline package mode requires local packages in {PACKAGES_DIR}/guest/")
     if recipe.resolved and (
         recipe.resolved.components != selected
         or recipe.resolved.packages != list(merged.values())
