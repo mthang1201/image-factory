@@ -184,10 +184,11 @@ def guest_agent_ready(directory):
 
 
 def boot_windows(image, directory, disk_format, packages, firmware, *, template, settings,
-                 disk_reserve, overlay_min, accelerator="kvm"):
+                 disk_reserve, overlay_min, accelerator="kvm", reserved_disk=0):
     if not shutil.which("prlimit"):
         raise ValueError("Install prlimit to bound the Windows validation overlay")
-    overlay_limit = shutil.disk_usage(directory).free - disk_reserve
+    reserved = reserved_disk() if callable(reserved_disk) else reserved_disk
+    overlay_limit = shutil.disk_usage(directory).free - reserved - disk_reserve
     if overlay_limit < overlay_min:
         raise ValueError("Insufficient disk for the Windows validation overlay and host reserve")
     identifier = str(uuid.uuid4())

@@ -7,14 +7,16 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Annotated
+import uuid
 
 from click.core import ParameterSource
 import typer
 from typer.core import TyperCommand
 import yaml
 
-from .artifacts import artifact_name, directory, lock, output_path, record_directory, released_image
+from .artifacts import artifact_name, directory, output_path, record_directory, released_image, reserve_lease
 from .config import (ARTIFACT_DIR, COMPONENTS_DIR, DISK_SUFFIXES, IMAGE_SETTINGS, TEMP_DIR, WINDOWS_RELEASES,
                      PACKAGES_DIR, RPM_DISTROS, WINDOWS_MEDIA_DIRS, Component, Recipe, Resources,
                      catalog, download_releases, input_path, local_source_path, load_yaml, lookup, presets, resolve)
@@ -347,18 +349,28 @@ def validate(output: Path):
     artifact = manifest["artifact"]
     architecture = manifest["source"].get("architecture", "amd64")
     host = check_host(architecture)
-    with cancellation(), lock(project):
-        windows = manifest.get("windows")
-        runtime = windows or {"cpus": 2, "memory_mb": 1536}
-        requirements = {"required_disk_bytes": WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE} if windows else {}
-        resources(project / TEMP_DIR, runtime["cpus"], runtime["memory_mb"],
-                  (artifact["virtual_size"] + GIB - 1) // GIB, **requirements)
-        emit(verify_artifact(
-            project, image, artifact["format"], artifact["virtual_size"],
-            installed=manifest["installed_packages"], expected_digest=artifact["sha256"],
-            scratch=project / TEMP_DIR, firmware=host["tools"]["firmware"]["path"], windows=windows,
-            adapter=manifest["source"]["adapter"], architecture=architecture, accelerator=host["accelerator"],
-        ))
+    work_root = directory(project / TEMP_DIR)
+    windows = manifest.get("windows")
+    runtime = windows or {"cpus": 2, "memory_mb": 1536}
+    disk_gib = (artifact["virtual_size"] + GIB - 1) // GIB
+    required_disk = (WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE) if windows else (disk_gib * 3 + 2) * GIB
+    lease_id = f"validate-{uuid.uuid4().hex}"
+    with cancellation(), tempfile.TemporaryDirectory(dir=work_root, prefix=f"{lease_id}-") as scratch_dir:
+        scratch = Path(scratch_dir)
+        with reserve_lease(
+            project, scratch, lease_id=lease_id, cpus=runtime["cpus"],
+            memory_mb=runtime["memory_mb"], disk_bytes=required_disk,
+            admit=lambda leases: resources(work_root, runtime["cpus"], runtime["memory_mb"],
+                                           disk_gib, required_disk_bytes=required_disk, leases=leases),
+        ) as lease:
+            emit(verify_artifact(
+                project, image, artifact["format"], artifact["virtual_size"],
+                installed=manifest["installed_packages"], expected_digest=artifact["sha256"],
+                scratch=scratch, firmware=host["tools"]["firmware"]["path"], windows=windows,
+                adapter=manifest["source"]["adapter"], architecture=architecture,
+                accelerator=host["accelerator"], work_root=work_root,
+                lease_id=lease_id, slot=lease["slot"],
+            ))
 
 
 if __name__ == "__main__":

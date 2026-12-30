@@ -94,6 +94,36 @@ variable "winrm_password" {
   sensitive = true
 }
 
+variable "vnc_port_min" {
+  type    = number
+  default = 5900
+}
+
+variable "vnc_port_max" {
+  type    = number
+  default = 6000
+}
+
+variable "host_port_min" {
+  type    = number
+  default = 2222
+}
+
+variable "host_port_max" {
+  type    = number
+  default = 4444
+}
+
+variable "http_port_min" {
+  type    = number
+  default = 8000
+}
+
+variable "http_port_max" {
+  type    = number
+  default = 9000
+}
+
 source "qemu" "windows" {
   iso_url          = var.source_image
   iso_checksum     = "sha256:${var.source_sha256}"
@@ -116,6 +146,12 @@ source "qemu" "windows" {
   net_device        = "virtio-net-pci"
   headless          = true
   vnc_bind_address  = "127.0.0.1"
+  vnc_port_min      = var.vnc_port_min
+  vnc_port_max      = var.vnc_port_max
+  host_port_min     = var.host_port_min
+  host_port_max     = var.host_port_max
+  http_port_min     = var.http_port_min
+  http_port_max     = var.http_port_max
   boot_wait         = "2s"
   boot_command      = var.efi_firmware_code != "" ? [for i in range(15) : "<enter><wait>"] : ["<enter><wait><enter><wait><enter>"]
   # Custom -device arguments replace Packer's generated devices. The SCSI disk

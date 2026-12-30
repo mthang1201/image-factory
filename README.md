@@ -88,6 +88,7 @@ Other Windows Server catalog entries are preview targets and require matching dr
 - Run `image-factory list images` for build sources and `image-factory list downloads` for the full download catalog. Run `image-factory download <source-id>` or choose **Download images** in the menu. The tool prints the saved path. For example, `image-factory download windows-server-2022-eval-amd64` saves the ISO under `inputs/images/windows/`.
 - Run `image-factory build -f <recipe.yaml>` to build from a saved recipe. Run `image-factory rebuild <output-file>` to reuse a completed build's recorded recipe.
 - Run `image-factory validate <output-file>` to verify its checksum and repeat the guest boot checks.
+- Multiple `build`, `rebuild`, and `validate` commands can run in parallel when the host has enough available CPU, RAM, and disk space for the combined reservations.
 
 ## Build directories
 

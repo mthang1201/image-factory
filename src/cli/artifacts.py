@@ -1,9 +1,11 @@
 """Workspace ownership, build locking, and artifact records."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime, timezone
 import fcntl
+from itertools import count
 import json
+import os
 from pathlib import Path
 
 from .config import ARTIFACT_DIR, DISK_FORMATS, LEGACY_ARTIFACT_DIR, TEMP_DIR
@@ -27,9 +29,10 @@ def directory(path):
 
 
 @contextmanager
-def lock(root):
+def lock(root, *, shared=False):
     current = directory(root / TEMP_DIR) / "build.lock"
     previous = root / "work" / "build.lock"
+    operation = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
     with ExitStack() as stack:
         for path, mode in ((current, "a"), (previous, "r")):
             if path.resolve() != path:
@@ -41,10 +44,99 @@ def lock(root):
                     continue
                 raise
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, operation)
             except BlockingIOError:
                 raise ValueError("Another Image Factory run holds the workspace lock") from None
         yield
+
+
+@contextmanager
+def file_lock(path):
+    directory(path.parent)
+    if path.exists() and path.resolve() != path:
+        raise ValueError(f"Lock must not use a symlink: {path}")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def active_leases(work_root, *, exclude=None, cleanup=False):
+    leases_dir = work_root / ".leases"
+    if not leases_dir.is_dir():
+        return []
+    if leases_dir.resolve() != leases_dir:
+        raise ValueError(f"Workspace directory must not use symlinks: {leases_dir}")
+    leases = []
+    for entry in sorted(leases_dir.glob("*.json")):
+        if entry.stem == exclude:
+            continue
+        try:
+            fd = os.open(entry, os.O_RDWR | os.O_NOFOLLOW)
+        except PermissionError:
+            try:
+                fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW)
+            except OSError:
+                continue
+        except FileNotFoundError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                with suppress(FileNotFoundError, json.JSONDecodeError, OSError):
+                    data = json.loads(entry.read_text())
+                    if isinstance(data, dict) and data.get("id") != exclude:
+                        leases.append(data)
+            else:
+                if cleanup:
+                    with suppress(FileNotFoundError):
+                        entry.unlink()
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+    return leases
+
+
+@contextmanager
+def reserve_lease(root, work_dir, *, lease_id, cpus, memory_mb, disk_bytes, admit=None):
+    work_root = directory(root / TEMP_DIR)
+    leases_dir = directory(work_root / ".leases")
+    lease_path = leases_dir / f"{lease_id}.json"
+    with lock(root, shared=True):
+        with file_lock(work_root / "scheduler.lock"):
+            leases = active_leases(work_root, exclude=lease_id, cleanup=True)
+            if admit is not None:
+                admit(leases)
+            used_slots = {item.get("slot") for item in leases}
+            slot = next(index for index in count() if index not in used_slots)
+            record = {
+                "id": lease_id,
+                "pid": os.getpid(),
+                "slot": slot,
+                "cpus": cpus,
+                "memory_mb": memory_mb,
+                "disk_bytes": disk_bytes,
+                "work_dir": str(work_dir),
+                "started_at": timestamp(),
+            }
+            fd = os.open(lease_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            handle = os.fdopen(fd, "w")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                handle.write(json.dumps(record, indent=2) + "\n")
+                handle.flush()
+            except BaseException:
+                with suppress(FileNotFoundError):
+                    lease_path.unlink()
+                handle.close()
+                raise
+        try:
+            yield record
+        finally:
+            with suppress(FileNotFoundError):
+                lease_path.unlink()
+            handle.close()
 
 
 def artifact_name(recipe, finished=None, *, architecture="amd64"):

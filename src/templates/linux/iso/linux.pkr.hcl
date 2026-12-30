@@ -52,6 +52,11 @@ variable "installer" {
   default = "autoinstall"
 }
 
+variable "bios_bootloader" {
+  type    = string
+  default = "isolinux"
+}
+
 variable "install_repository" {
   type    = string
   default = ""
@@ -77,6 +82,36 @@ variable "memory_mb" {
   default = 1536
 }
 
+variable "vnc_port_min" {
+  type    = number
+  default = 5900
+}
+
+variable "vnc_port_max" {
+  type    = number
+  default = 6000
+}
+
+variable "host_port_min" {
+  type    = number
+  default = 2222
+}
+
+variable "host_port_max" {
+  type    = number
+  default = 4444
+}
+
+variable "http_port_min" {
+  type    = number
+  default = 8000
+}
+
+variable "http_port_max" {
+  type    = number
+  default = 9000
+}
+
 locals {
   arm        = var.architecture == "arm64"
   console    = local.arm ? "ttyAMA0" : "ttyS0"
@@ -95,7 +130,7 @@ locals {
       " inst.ks=${local.answer_url}/kickstart.cfg inst.text ip=dhcp console=${local.console},115200n8<enter>",
     ]
   }
-  arm_grub = {
+  grub = {
     preseed = [
       "c<wait>",
       "if [ -f /install.a64/vmlinuz ]; then set k=/install.a64/vmlinuz; set r=/install.a64/initrd.gz; else set k=/linux; set r=/initrd.gz; fi<enter><wait>",
@@ -134,11 +169,19 @@ source "qemu" "linux" {
   net_device       = "virtio-net"
   headless         = true
   vnc_bind_address = "127.0.0.1"
+  vnc_port_min     = var.vnc_port_min
+  vnc_port_max     = var.vnc_port_max
+  host_port_min    = var.host_port_min
+  host_port_max    = var.host_port_max
   boot_wait        = local.arm ? "25s" : "8s"
   boot_command = split("|", var.installer == "autoinstall" ? join("|", local.auto) : (
-    local.arm ? join("|", local.arm_grub[var.installer]) : join("|", local.bios[var.installer])
+    local.arm || (var.installer == "kickstart" && var.bios_bootloader == "grub")
+    ? join("|", local.grub[var.installer])
+    : join("|", local.bios[var.installer])
   ))
   http_bind_address = "127.0.0.1"
+  http_port_min     = var.http_port_min
+  http_port_max     = var.http_port_max
   http_content = var.installer == "autoinstall" ? {} : {
     (var.installer == "kickstart" ? "/kickstart.cfg" : "/preseed.cfg") = templatefile(
       "${abspath(path.root)}/${var.installer}.pkrtpl", {

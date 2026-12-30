@@ -43,8 +43,26 @@ def check_disk(info, expected_format=None, expected_size=None):
     return info
 
 
+VALIDATION_PORT_SLOTS = 64
+
+
+def allocate_port(slot=None):
+    if slot is not None:
+        base = 20000 + (slot % VALIDATION_PORT_SLOTS) * 32
+        for candidate in range(base, base + 32):
+            with socket.socket() as probe:
+                try:
+                    probe.bind(("127.0.0.1", candidate))
+                    return candidate
+                except OSError:
+                    continue
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 def boot(image, directory, disk_format, packages, firmware, *,
-         family="apt", architecture="amd64", accelerator="kvm"):
+         family="apt", architecture="amd64", accelerator="kvm", slot=None):
     instance = f"iid-test-{uuid.uuid4()}"
     key = directory / "key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test",
@@ -66,9 +84,7 @@ def boot(image, directory, disk_format, packages, firmware, *,
                     "-J", "-r", "meta-data", "user-data"], cwd=directory, check=True)
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", disk_format,
                     "-b", image, "overlay.qcow2"], cwd=directory, check=True)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = allocate_port(slot)
 
     emulated = accelerator == "tcg"
     ssh = ["ssh", "-F", "/dev/null", "-i", str(key), "-p", str(port),

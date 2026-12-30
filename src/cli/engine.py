@@ -1,6 +1,6 @@
 """Execute the native Packer build and validate its result before release."""
 
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from functools import partial
 import fcntl
 import hashlib
@@ -14,12 +14,14 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 from urllib.parse import urlsplit
 import uuid
 
 import yaml
 
-from .artifacts import artifact_name, directory, lock, output_path, publish_image, released_image, timestamp, write_json
+from .artifacts import (active_leases, artifact_name, directory, file_lock, output_path,
+                        publish_image, released_image, reserve_lease, timestamp, write_json)
 from .config import (ARTIFACT_DIR, CACHE_DIR, DISK_SUFFIXES, LEGACY_CACHE_DIR, LINUX_IMAGE_DIR, OUTPUT_DIRS, TEMP_DIR,
                      TEMPLATES_DIR, WINDOWS_IMAGE_DIR, CatalogSource, LocalSource, Resolution, RPM_DISTROS, WINDOWS,
                      WINDOWS_RELEASES, check_url, download_releases, linux_installer, normalize_adapter)
@@ -31,6 +33,102 @@ from .windows import boot_windows, prepare_windows, windows_cpu
 GIB = 1024**3
 WINDOWS_DISK_RESERVE = 6 * GIB
 WINDOWS_OVERLAY_MIN = GIB
+PACKER_PORT_SLOTS = 64
+
+
+def packer_ports(slot=None):
+    if slot is None:
+        return {}
+    index = slot % PACKER_PORT_SLOTS
+    vnc_min = 5900 + index * 16
+    host_min = 2222 + index * 32
+    http_min = 8000 + index * 32
+    return {
+        "vnc_port_min": vnc_min,
+        "vnc_port_max": vnc_min + 15,
+        "host_port_min": host_min,
+        "host_port_max": host_min + 31,
+        "http_port_min": http_min,
+        "http_port_max": http_min + 31,
+    }
+
+
+def allocated_bytes(path):
+    if not path.exists():
+        return 0
+    total = 0
+    seen = set()
+    for current, _, files in os.walk(path, followlinks=False):
+        root_path = Path(current)
+        for candidate in (root_path, *(root_path / name for name in files)):
+            try:
+                stat = candidate.lstat()
+            except OSError:
+                continue
+            key = (stat.st_dev, stat.st_ino)
+            if key in seen:
+                continue
+            seen.add(key)
+            blocks = getattr(stat, "st_blocks", None)
+            total += blocks * 512 if blocks is not None else stat.st_size
+    return total
+
+
+def process_tree_rss_kib(root_pid):
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return 0
+    try:
+        page_kib = max(1, os.sysconf("SC_PAGE_SIZE") // 1024)
+    except (AttributeError, ValueError, OSError):
+        page_kib = 4
+    children = {}
+    rss_by_pid = {}
+    try:
+        entries = list(proc.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            stat_text = (entry / "stat").read_text()
+            statm_text = (entry / "statm").read_text()
+            after_comm = stat_text.rsplit(")", 1)[1].split()
+            ppid = int(after_comm[1])
+            resident_pages = int(statm_text.split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(ppid, []).append(pid)
+        rss_by_pid[pid] = resident_pages * page_kib
+    if root_pid not in rss_by_pid and root_pid not in children:
+        return 0
+    total = 0
+    stack = [root_pid]
+    visited = set()
+    while stack:
+        current = stack.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        total += rss_by_pid.get(current, 0)
+        stack.extend(children.get(current, ()))
+    return total
+
+
+def unallocated_disk_bytes(leases):
+    total = 0
+    for item in leases:
+        reserved = int(item.get("disk_bytes", 0))
+        work_dir = item.get("work_dir")
+        used = allocated_bytes(Path(work_dir)) if work_dir else 0
+        total += max(0, reserved - used)
+    return total
+
+
+def other_reserved_disk(work_root, *, exclude=None):
+    return unallocated_disk_bytes(active_leases(work_root, exclude=exclude))
 
 
 def windows_ovmf(secure_boot):
@@ -98,22 +196,44 @@ def doctor(architecture="amd64"):
     return {"hostname": platform.node(), "tools": tools, "accelerator": accelerator}
 
 
-def resources(path, cpus, memory_mb, disk_gib, *, required_disk_bytes=None):
-    cpu_count = len(os.sched_getaffinity(0))
-    available = next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines()
-                     if line.startswith("MemAvailable:"))
-    if max(cpus, 2) > cpu_count or (max(memory_mb, 1536) + 1024) * 1024 > int(available):
-        raise ValueError("Insufficient available CPU or RAM for the guest and host reserve")
+def resources(path, cpus, memory_mb, disk_gib, *, required_disk_bytes=None, leases=None, exclude_lease=None):
+    cpu_count = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    mem_lines = Path("/proc/meminfo").read_text().splitlines()
+    available = int(next(line.split()[1] for line in mem_lines if line.startswith("MemAvailable:")))
+    total_mem = next((int(line.split()[1]) for line in mem_lines if line.startswith("MemTotal:")), None)
+    if leases is None:
+        leases = active_leases(path, exclude=exclude_lease)
+    needed_cpus = max(cpus, 2)
+    reserved_cpus = sum(max(int(item.get("cpus", 2)), 2) for item in leases)
+    needed_mem_kib = max(memory_mb, 1536) * 1024
+    host_reserve_kib = 1024 * 1024
+    unallocated_mem_kib = 0
+    reserved_mem_kib = 0
+    for item in leases:
+        lease_kib = max(int(item.get("memory_mb", 1536)), 1536) * 1024
+        pid = item.get("pid")
+        used_kib = process_tree_rss_kib(int(pid)) if pid else 0
+        unallocated_mem_kib += max(0, lease_kib - used_kib)
+        reserved_mem_kib += lease_kib
+    mem_exceeded = (
+        needed_mem_kib + host_reserve_kib > available - unallocated_mem_kib
+        or (total_mem is not None and reserved_mem_kib + needed_mem_kib + host_reserve_kib > total_mem)
+    )
+    if reserved_cpus + needed_cpus > cpu_count or mem_exceeded:
+        details = f" ({len(leases)} active run(s) holding resources)" if leases else ""
+        raise ValueError(f"Insufficient available CPU or RAM for the guest and host reserve{details}")
     if required_disk_bytes is None:
         required_disk_bytes = (disk_gib * 3 + 2) * GIB
-    check_free_space(path, required_disk_bytes)
+    check_free_space(path, required_disk_bytes, reserved=unallocated_disk_bytes(leases))
+    return required_disk_bytes
 
 
-def check_free_space(path, required):
-    available = shutil.disk_usage(path).free
+def check_free_space(path, required, *, reserved=0):
+    available = max(0, shutil.disk_usage(path).free - reserved)
     if available < required:
+        details = f" ({reserved / GIB:.1f} GiB reserved by active runs)" if reserved else ""
         raise ValueError(f"Insufficient free disk in {path}. Need {required / GIB:.1f} GiB, "
-                         f"have {available / GIB:.1f} GiB.")
+                         f"have {available / GIB:.1f} GiB{details}.")
 
 
 def windows_build_space(root, plan):
@@ -137,6 +257,10 @@ def windows_build_space(root, plan):
 
 @contextmanager
 def cancellation():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
     def interrupt(signum, frame):
         # Allow Packer and QEMU cleanup to finish after the first cancellation.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -335,6 +459,89 @@ def check_optical_media(source):
         raise ValueError("Installation media must be an ISO 9660 or UDF optical image")
 
 
+def _rock_ridge_name(record, name_len):
+    offset = 33 + name_len + (0 if name_len % 2 else 1)
+    chunks = []
+    while offset + 4 <= len(record):
+        entry_len = record[offset + 2]
+        if entry_len < 4 or offset + entry_len > len(record):
+            break
+        if record[offset:offset + 2] == b"NM" and entry_len >= 5 and (record[offset + 4] & 0x06) == 0:
+            chunks.append(record[offset + 5:offset + entry_len])
+        offset += entry_len
+    return b"".join(chunks).decode("utf-8", errors="ignore") if chunks else ""
+
+
+def _iso9660_has_path(media, path):
+    parts = [part.casefold() for part in path.strip("/").split("/") if part]
+    if not parts:
+        return False
+    media.seek(16 * 2048)
+    root_record = None
+    for _ in range(32):
+        descriptor = media.read(2048)
+        if len(descriptor) < 2048:
+            break
+        if descriptor[1:6] != b"CD001":
+            continue
+        if descriptor[0] == 1:
+            root_record = descriptor[156:190]
+            break
+        if descriptor[0] == 255:
+            break
+    if root_record is None or len(root_record) < 34:
+        return False
+    extent = int.from_bytes(root_record[2:6], "little")
+    length = int.from_bytes(root_record[10:14], "little")
+    for index, target in enumerate(parts):
+        want_dir = index < len(parts) - 1
+        media.seek(extent * 2048)
+        data = media.read(min(length, 4 * 1024 * 1024))
+        pos = 0
+        found = None
+        while pos < len(data):
+            rec_len = data[pos]
+            if rec_len == 0:
+                next_sector = ((pos // 2048) + 1) * 2048
+                if next_sector >= len(data):
+                    break
+                pos = next_sector
+                continue
+            if rec_len < 34 or pos + rec_len > len(data):
+                break
+            flags = data[pos + 25]
+            name_len = data[pos + 32]
+            if 33 + name_len <= rec_len:
+                raw_name = data[pos + 33:pos + 33 + name_len]
+                name = raw_name.decode("ascii", errors="ignore").split(";", 1)[0].casefold()
+                rr_name = _rock_ridge_name(data[pos:pos + rec_len], name_len).casefold()
+                is_dir = bool(flags & 2)
+                if (name == target or rr_name == target) and is_dir == want_dir:
+                    found = (
+                        int.from_bytes(data[pos + 2:pos + 6], "little"),
+                        int.from_bytes(data[pos + 10:pos + 14], "little"),
+                    )
+                    break
+            pos += rec_len
+        if found is None:
+            return False
+        extent, length = found
+    return True
+
+
+def detect_iso_bios_bootloader(source):
+    """Detect whether an ISO boots BIOS via ISOLINUX or GRUB2."""
+    try:
+        with Path(source).open("rb") as media:
+            if _iso9660_has_path(media, "/isolinux/isolinux.bin"):
+                return "isolinux"
+            if _iso9660_has_path(media, "/boot/grub2/grub.cfg"):
+                return "grub"
+    except OSError:
+        pass
+    return "isolinux"
+
+
 def download_original(root, distribution, version, architecture, image, total_bytes=None):
     url = str(image.url)
     check_url(url, {image.url.host})
@@ -359,8 +566,8 @@ def download_original(root, distribution, version, architecture, image, total_by
                     return False
         return True
 
-    digest = checksums.get("sha256") or checksums.get("sha512")
-    guard = source_cache_lock(root, digest) if digest else nullcontext()
+    digest = checksums.get("sha256") or checksums.get("sha512") or hashlib.sha256(url.encode()).hexdigest()
+    guard = source_cache_lock(root, digest)
     with cancellation(), guard, tempfile.TemporaryDirectory(dir=staging) as temporary:
         report("Checking the base image cache")
         if matches(destination):
@@ -490,7 +697,7 @@ def template_directory(root, adapter, kind):
     return templates / "linux" / kind
 
 
-def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware):
+def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware, *, slot=None):
     template = template_directory(root, plan.recipe.adapter, plan.source["kind"])
     output = plan.recipe.output
     packer_format = output.disk_format if output.disk_format in {"raw", "qcow2"} else "qcow2"
@@ -498,6 +705,7 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
         "source_image": str(source), "source_sha256": plan.source["sha256"],
         "work_dir": str(work), "firmware": firmware, **guest_vars,
         "output_format": packer_format, **plan.recipe.build.model_dump(),
+        **packer_ports(slot),
     }
     var_file = scratch / "build.pkrvars.json"
     write_json(var_file, variables)
@@ -511,7 +719,8 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
         fd_path = Path(f"/proc/{os.getpid()}/fd/{scratch_fd}")
         env.update(CHECKPOINT_DISABLE="1", TMPDIR=str(fd_path if fd_path.is_dir() else scratch),
                    PACKER_CACHE_DIR=str(directory(scratch / "packer-cache")))
-        stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
+        with file_lock(directory(root / TEMP_DIR) / "packer-init.lock"):
+            stream(["packer", "init", str(template)], log, env=env, cwd=scratch)
         for command in ("validate", "build"):
             color = ["-color=false"] if command == "build" else []
             stream(["packer", command, *color, f"-var-file={var_file}", str(template)],
@@ -532,7 +741,7 @@ def packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, 
     return image
 
 
-def export_disk(image, disk_format, size, log, *, reserve=GIB):
+def export_disk(image, disk_format, size, log, *, reserve=GIB, reserved=0):
     check_disk(disk_info(image), "qcow2", size)
     mapping = json.loads(subprocess.check_output(["qemu-img", "map", "--output=json", "-f", "qcow2", image]))
     # Round each written range up to the target allocation unit.
@@ -543,7 +752,7 @@ def export_disk(image, disk_format, size, log, *, reserve=GIB):
             first_block = span["start"] // unit
             end_block = (span["start"] + span["length"] + unit - 1) // unit
             allocated += (end_block - first_block) * unit
-    check_free_space(image.parent, min(allocated, size) + reserve)
+    check_free_space(image.parent, min(allocated, size) + reserve, reserved=reserved)
     converted = image.with_suffix(f".{disk_format}")
     options = ["-o", "subformat=monolithicSparse"] if disk_format == "vmdk" else []
     stream(["qemu-img", "convert", "-f", "qcow2", "-O", disk_format, *options, str(image), str(converted)], log)
@@ -554,21 +763,23 @@ def export_disk(image, disk_format, size, log, *, reserve=GIB):
 
 def verify_artifact(root, image, disk_format, size, *, installed, scratch, firmware,
                     boot_test=True, expected_digest=None, windows=None, adapter=None, architecture="amd64",
-                    accelerator="kvm"):
+                    accelerator="kvm", work_root=None, lease_id=None, slot=None):
     options = {}
     if windows is not None:
-        check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE)
+        reserved_fn = (lambda: other_reserved_disk(work_root, exclude=lease_id)) if work_root else (lambda: 0)
+        check_free_space(scratch, WINDOWS_OVERLAY_MIN + WINDOWS_DISK_RESERVE, reserved=reserved_fn())
         options = {
             "boot_guest": partial(boot_windows, template=template_directory(root, WINDOWS, "iso"),
                                   settings=windows, disk_reserve=WINDOWS_DISK_RESERVE,
-                                  overlay_min=WINDOWS_OVERLAY_MIN, accelerator=accelerator),
+                                  overlay_min=WINDOWS_OVERLAY_MIN, accelerator=accelerator,
+                                  reserved_disk=reserved_fn),
             "identity_fields": ("instance_id", "hostname", "machine_sid"),
         }
     elif adapter:
         canonical = normalize_adapter(adapter)
         family = "dnf" if canonical in RPM_DISTROS else "apt"
         options["boot_guest"] = partial(boot, family=family, architecture=architecture,
-                                        accelerator=accelerator)
+                                        accelerator=accelerator, slot=slot)
     return validate(image, disk_format, size, boot_test=boot_test, scratch=scratch,
                     firmware=firmware, expected_digest=expected_digest,
                     packages=[f"{key}={value}" for key, value in installed.items()], **options)
@@ -601,17 +812,24 @@ def run_build(root, plan):
             windows["updates"] = recipe.windows.updates.model_dump(include={"os_revision", "dotnet_package"})
     if any(character in str(root) for character in ",\r\n"):
         raise ValueError("Project path must not contain commas or line breaks")
-    with cancellation(), lock(root):
-        output = directory(root / ARTIFACT_DIR)
-        records = directory(output / ".records")
-        work_root = directory(root / TEMP_DIR)
-        if any(path.stat().st_dev != work_root.stat().st_dev for path in (output, records)):
-            raise ValueError(f"{TEMP_DIR}/ and {ARTIFACT_DIR}/ must share a filesystem")
-        requirements = {"required_disk_bytes": windows_build_space(root, plan)} if windows else {}
+    output = directory(root / ARTIFACT_DIR)
+    records = directory(output / ".records")
+    work_root = directory(root / TEMP_DIR)
+    if any(path.stat().st_dev != work_root.stat().st_dev for path in (output, records)):
+        raise ValueError(f"{TEMP_DIR}/ and {ARTIFACT_DIR}/ must share a filesystem")
+    required_disk = windows_build_space(root, plan) if windows else (recipe.build.disk_size_gib * 3 + 2) * GIB
+    build_id = uuid.uuid4().hex
+    work = work_root / build_id
+
+    def admit(leases):
         resources(work_root, recipe.build.cpus, recipe.build.memory_mb,
-                  recipe.build.disk_size_gib, **requirements)
-        build_id = uuid.uuid4().hex
-        work = work_root / build_id
+                  recipe.build.disk_size_gib, required_disk_bytes=required_disk, leases=leases)
+
+    with cancellation(), reserve_lease(
+        root, work, lease_id=build_id, cpus=recipe.build.cpus,
+        memory_mb=recipe.build.memory_mb, disk_bytes=required_disk, admit=admit,
+    ) as lease:
+        slot = lease["slot"]
         work.mkdir(mode=0o700)
         started = timestamp()
         status = {"build_id": build_id, "started_at": started}
@@ -646,8 +864,11 @@ def run_build(root, plan):
                         "accelerator": accelerator,
                     }
                     if plan.source["kind"] == "iso":
-                        guest_vars.update(installer=linux_installer(recipe.adapter),
+                        installer = linux_installer(recipe.adapter)
+                        guest_vars.update(installer=installer,
                                           install_repository=plan.source.get("install_repository", ""))
+                        if installer == "kickstart":
+                            guest_vars["bios_bootloader"] = detect_iso_bios_bootloader(source)
                     else:
                         guest_vars["package_manager"] = family
                 recipe.source.sha256 = plan.source["sha256"]
@@ -665,7 +886,8 @@ def run_build(root, plan):
                 try:
                     with heartbeat("Starting Packer · build logs follow",
                                    lambda elapsed: f"Packer is running · {elapsed:.0f}s elapsed", interval=30):
-                        image = packer_image(root, plan, work, scratch, source, guest_vars, log, inventory, firmware)
+                        image = packer_image(root, plan, work, scratch, source, guest_vars, log, inventory,
+                                             firmware, slot=slot)
                 finally:
                     for file in ("build_key", "build_key.pub"):
                         (work / file).unlink(missing_ok=True)
@@ -676,13 +898,14 @@ def run_build(root, plan):
                 report(f"Exporting and comparing {disk_format.upper()} disk")
                 with (work / "build.log").open("a") as log:
                     reserve = WINDOWS_DISK_RESERVE if windows else GIB
-                    image = export_disk(image, disk_format, disk_size, log, reserve=reserve)
+                    reserved = other_reserved_disk(work_root, exclude=build_id)
+                    image = export_disk(image, disk_format, disk_size, log, reserve=reserve, reserved=reserved)
             update("validating")
             result = verify_artifact(
                 root, image, disk_format, disk_size,
                 boot_test=recipe.validation.boot_test, installed=inventory,
                 scratch=work, firmware=firmware, windows=windows, adapter=recipe.adapter, architecture=architecture,
-                accelerator=accelerator,
+                accelerator=accelerator, work_root=work_root, lease_id=build_id, slot=slot,
             )
             template_files = [file for file in sorted(template.rglob("*")) if file.is_file()]
             template_base = template.parent
@@ -692,30 +915,34 @@ def run_build(root, plan):
                 template_files.extend(disk_template / file for file in (
                     "provision.sh", "provision-rpm.sh", "finalize.sh", "user-data.pkrtpl", "defaults/packages",
                 ))
-            finished = timestamp()
-            destination = output / artifact_name(recipe, finished, architecture=architecture)
-            if any(path.exists() or path.is_symlink() for path in (destination, records / destination.name)):
-                destination = destination.with_stem(f"{destination.stem}-{build_id[:8]}")
-            write_json(work / "manifest.json", {
-                "schema_version": 1, "build_id": build_id, "started_at": started,
-                "finished_at": finished, "host": host,
-                "disk_model": windows["disk_bus"] if windows else "virtio",
-                "nic_model": "virtio-net", "recipe_sha256": sha256(work / "recipe.yaml"),
-                "template_files": {str(file.relative_to(template_base)): sha256(file)
-                                   for file in template_files},
-                "source": plan.source, "components": plan.components, "installed_packages": inventory,
-                **({"windows": windows} if windows else {}),
-                "validation": result["status"],
-                "artifact": {"path": destination.name, "format": disk_format,
-                             "size_bytes": image.stat().st_size,
-                             "virtual_size": disk_size,
-                             "sha256": result["sha256"]},
-            })
-            write_json(work / "validation.json", result)
-            (work / "checksum.sha256").write_text(f"{result['sha256']}  {destination.name}\n")
-            report("Saving the image and build records")
-            update("succeeded" if result["status"] == "passed" else "unvalidated")
-            publish_image(work, image, destination)
+            template_digests = {str(file.relative_to(template_base)): sha256(file)
+                                for file in template_files}
+            recipe_digest = sha256(work / "recipe.yaml")
+            image_size = image.stat().st_size
+            with file_lock(work_root / "publish.lock"):
+                finished = timestamp()
+                destination = output / artifact_name(recipe, finished, architecture=architecture)
+                if any(path.exists() or path.is_symlink() for path in (destination, records / destination.name)):
+                    destination = destination.with_stem(f"{destination.stem}-{build_id[:8]}")
+                write_json(work / "manifest.json", {
+                    "schema_version": 1, "build_id": build_id, "started_at": started,
+                    "finished_at": finished, "host": host,
+                    "disk_model": windows["disk_bus"] if windows else "virtio",
+                    "nic_model": "virtio-net", "recipe_sha256": recipe_digest,
+                    "template_files": template_digests,
+                    "source": plan.source, "components": plan.components, "installed_packages": inventory,
+                    **({"windows": windows} if windows else {}),
+                    "validation": result["status"],
+                    "artifact": {"path": destination.name, "format": disk_format,
+                                 "size_bytes": image_size,
+                                 "virtual_size": disk_size,
+                                 "sha256": result["sha256"]},
+                })
+                write_json(work / "validation.json", result)
+                (work / "checksum.sha256").write_text(f"{result['sha256']}  {destination.name}\n")
+                report("Saving the image and build records")
+                update("succeeded" if result["status"] == "passed" else "unvalidated")
+                publish_image(work, image, destination)
         except (Exception, KeyboardInterrupt) as error:
             if work.exists():
                 for suffix in DISK_SUFFIXES:
