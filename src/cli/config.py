@@ -108,6 +108,7 @@ class LocalSource(StrictModel):
     path: str
     kind: SourceKind
     sha256: Digest | None = None
+    install_repository: str | None = None
 
 
 class URLSource(StrictModel):
@@ -115,6 +116,7 @@ class URLSource(StrictModel):
     url: str
     kind: SourceKind
     sha256: Digest
+    install_repository: str | None = None
 
 
 class LocalPackage(StrictModel):
@@ -493,8 +495,6 @@ def resolve(root, recipe):
         if recipe.architecture and recipe.architecture != entry.architecture:
             raise ValueError("Catalog image does not match the requested architecture")
         check_url(entry.url, reviewed.allowed_https_hosts)
-        if entry.install_repository:
-            check_url(entry.install_repository, reviewed.allowed_https_hosts)
         if entry.firmware != ("uefi" if entry.architecture == "arm64" else "bios"):
             raise ValueError("Catalog firmware is incompatible with the image architecture")
         metadata.update(entry.model_dump(exclude={"title", "description"}, exclude_none=True),
@@ -502,6 +502,8 @@ def resolve(root, recipe):
     elif isinstance(source, URLSource):
         check_url(source.url, reviewed.allowed_https_hosts)
         metadata.update(kind=source.kind, url=source.url, sha256=source.sha256)
+        if source.install_repository is not None:
+            metadata["install_repository"] = source.install_repository
     else:
         path = local_source_path(root, source.path, recipe.adapter, source.kind)
         if any(path.is_relative_to(root / folder) for folder in OUTPUT_DIRS):
@@ -516,6 +518,13 @@ def resolve(root, recipe):
                 raise ValueError("Previous output does not match the requested architecture")
             metadata.update(architecture=architecture, firmware=manifest["source"].get("firmware", "bios"))
         metadata.update(kind=source.kind, path=path.relative_to(root).as_posix(), sha256=source.sha256)
+        if source.install_repository is not None:
+            metadata["install_repository"] = source.install_repository
+
+    if metadata.get("install_repository") is not None:
+        if metadata["kind"] != "iso" or linux_installer(recipe.adapter) != "kickstart":
+            raise ValueError("install_repository applies only to Kickstart ISO builds")
+        check_url(metadata["install_repository"], reviewed.allowed_https_hosts)
 
     windows = recipe.adapter in WINDOWS_RELEASES
     rpm = recipe.adapter in RPM_DISTROS

@@ -219,6 +219,7 @@ def build(
     source_file: Annotated[Path | None, typer.Option(help="Local ISO or disk in the workspace.")] = None,
     source_kind: Annotated[str | None, typer.Option(help="Local source kind, iso or disk.")] = None,
     source_sha256: Annotated[str | None, typer.Option(help="Expected source checksum.")] = None,
+    install_repository: Annotated[str | None, typer.Option(help="HTTPS installation repository URL for Kickstart netinstall ISOs.")] = None,
     adapter: Annotated[str | None, typer.Option(help="OS adapter. Required for local sources.")] = None,
     architecture: Annotated[str | None, typer.Option(help="Guest architecture, amd64 or arm64.")] = None,
     name: Annotated[str | None, typer.Option(help="Name for the published image.")] = None,
@@ -258,6 +259,8 @@ def build(
         if source is not None:
             if source_kind is not None:
                 raise ValueError("--source-kind applies only to --source-file")
+            if install_repository is not None:
+                raise ValueError("--install-repository applies only to --source-file")
             entry = lookup(catalog(project).images, source, "image")
             adapter = adapter or entry.adapter
             kind = entry.kind
@@ -267,6 +270,8 @@ def build(
                 raise ValueError("--source-file requires --adapter")
             kind = source_kind or ("iso" if source_file.suffix.lower() == ".iso" else "disk")
             starting_image = {"type": "local", "kind": kind, "path": str(source_file), "sha256": source_sha256}
+            if install_repository is not None:
+                starting_image["install_repository"] = install_repository
             if kind == "iso" and source_sha256 is None:
                 path = local_source_path(project, str(source_file), adapter, kind)
                 starting_image.update(path=path.relative_to(project).as_posix(), sha256=sha256(path))

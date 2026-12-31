@@ -472,12 +472,8 @@ def _rock_ridge_name(record, name_len):
     return b"".join(chunks).decode("utf-8", errors="ignore") if chunks else ""
 
 
-def _iso9660_has_path(media, path):
-    parts = [part.casefold() for part in path.strip("/").split("/") if part]
-    if not parts:
-        return False
+def _iso9660_root_record(media):
     media.seek(16 * 2048)
-    root_record = None
     for _ in range(32):
         descriptor = media.read(2048)
         if len(descriptor) < 2048:
@@ -485,16 +481,23 @@ def _iso9660_has_path(media, path):
         if descriptor[1:6] != b"CD001":
             continue
         if descriptor[0] == 1:
-            root_record = descriptor[156:190]
-            break
+            return descriptor[156:190]
         if descriptor[0] == 255:
             break
+    return None
+
+
+def _iso9660_has_path(media, path, *, expect_dir=False):
+    parts = [part.casefold() for part in path.strip("/").split("/") if part]
+    if not parts:
+        return False
+    root_record = _iso9660_root_record(media)
     if root_record is None or len(root_record) < 34:
         return False
     extent = int.from_bytes(root_record[2:6], "little")
     length = int.from_bytes(root_record[10:14], "little")
     for index, target in enumerate(parts):
-        want_dir = index < len(parts) - 1
+        want_dir = True if index < len(parts) - 1 else expect_dir
         media.seek(extent * 2048)
         data = media.read(min(length, 4 * 1024 * 1024))
         pos = 0
@@ -515,8 +518,8 @@ def _iso9660_has_path(media, path):
                 raw_name = data[pos + 33:pos + 33 + name_len]
                 name = raw_name.decode("ascii", errors="ignore").split(";", 1)[0].casefold()
                 rr_name = _rock_ridge_name(data[pos:pos + rec_len], name_len).casefold()
-                is_dir = bool(flags & 2)
-                if (name == target or rr_name == target) and is_dir == want_dir:
+                entry_is_dir = bool(flags & 2)
+                if (name == target or rr_name == target) and entry_is_dir == want_dir:
                     found = (
                         int.from_bytes(data[pos + 2:pos + 6], "little"),
                         int.from_bytes(data[pos + 10:pos + 14], "little"),
@@ -540,6 +543,25 @@ def detect_iso_bios_bootloader(source):
     except OSError:
         pass
     return "isolinux"
+
+
+def iso_has_install_repository(source):
+    """Return True if an ISO 9660 image contains an embedded RPM installation repository."""
+    repo_dirs = (
+        "/BaseOS/repodata",
+        "/Minimal/repodata",
+        "/repodata",
+        "/BaseOS/Packages",
+        "/Minimal/Packages",
+        "/Packages",
+    )
+    try:
+        with Path(source).open("rb") as media:
+            if _iso9660_root_record(media) is None:
+                return True
+            return any(_iso9660_has_path(media, path, expect_dir=True) for path in repo_dirs)
+    except OSError:
+        return True
 
 
 def download_original(root, distribution, version, architecture, image, total_bytes=None):
@@ -865,9 +887,15 @@ def run_build(root, plan):
                     }
                     if plan.source["kind"] == "iso":
                         installer = linux_installer(recipe.adapter)
+                        install_repository = plan.source.get("install_repository", "")
                         guest_vars.update(installer=installer,
-                                          install_repository=plan.source.get("install_repository", ""))
+                                          install_repository=install_repository)
                         if installer == "kickstart":
+                            if not install_repository and not iso_has_install_repository(source):
+                                raise ValueError(
+                                    "Kickstart ISO has no embedded package repository (looks like a boot/netinstall ISO). "
+                                    "Use a minimal/DVD ISO or specify --install-repository (source.install_repository)."
+                                )
                             guest_vars["bios_bootloader"] = detect_iso_bios_bootloader(source)
                     else:
                         guest_vars["package_manager"] = family
