@@ -9,6 +9,8 @@
 <script>
   (function () {
     var BOOT = {{ bootstrap|tojson }};
+    var HIDDEN_ADAPTERS = { "windows-server-2012": true, "windows-server-2012-r2": true };
+    BOOT.base_images = (BOOT.base_images || []).filter(function (i) { return !HIDDEN_ADAPTERS[i.adapter]; });
     var esc = window.IF.esc;
 
     var POPULAR_IDS = ["docker", "nginx", "postgresql", "redis", "nodejs", "git", "ansible-core", "monitoring-tools"];

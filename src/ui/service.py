@@ -52,6 +52,7 @@ from cli.validation import sha256
 ITEM_ID_RE = re.compile(r"^(job|run|out):([A-Za-z0-9][A-Za-z0-9._-]{0,180})$")
 BUILD_ID_RE = re.compile(r"^[a-f0-9]{12,64}$|^(?:job|val)-[a-f0-9]{12,64}$")
 ALLOWED_LOG_TABS = ("build.log", "installer.log", "launcher.log")
+HIDDEN_BASE_OS_ADAPTERS = frozenset({"windows-server-2012", "windows-server-2012-r2"})
 GIB = 1024**3
 
 _SHA_CACHE_LOCK = threading.Lock()
@@ -236,6 +237,8 @@ def list_base_images(project: Path) -> list[dict]:
     items: list[dict] = []
 
     for identifier, entry in sorted(reviewed.images.items()):
+        if entry.adapter in HIDDEN_BASE_OS_ADAPTERS:
+            continue
         family = "windows" if entry.adapter in WINDOWS_RELEASES else "linux"
         expected = catalog_download_path(project, identifier, entry.adapter, entry.kind, entry.url)
         url_name = PurePosixPath(urlsplit(entry.url).path).name
@@ -285,6 +288,8 @@ def list_base_images(project: Path) -> list[dict]:
         suffix = path.suffix.lower()
         kind = "iso" if suffix == ".iso" else "disk"
         adapter = _infer_local_windows_adapter(path.name) if is_windows else _infer_local_linux_adapter(path.name)
+        if adapter in HIDDEN_BASE_OS_ADAPTERS:
+            continue
         arch = "arm64" if ("arm64" in path.name.lower() or "aarch64" in path.name.lower()) else "amd64"
         size_bytes = path.stat().st_size
         slug_id = "local-" + re.sub(r"[^a-z0-9.-]+", "-", path.name.lower()).strip("-.")[:48]
