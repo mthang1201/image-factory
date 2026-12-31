@@ -209,6 +209,8 @@
 
     function render() {
       var root = document.getElementById("wizard-root");
+      var prevOsGrid = root.querySelector(".os-grid");
+      var prevOsScroll = prevOsGrid ? prevOsGrid.scrollTop : 0;
       var devNotice = !BOOT.host_ready
         ? '<div class="alert alert-warn">This host cannot launch QEMU/Packer builds (' + esc(BOOT.host_reason || "missing prerequisites") + '). You can still configure recipes and run Dry-Run checks.</div>'
         : "";
@@ -264,6 +266,10 @@
           '<div class="card-body">' + body + '</div>' +
           '<div class="card-footer">' + footerLeft + '<div class="row-gap">' + footerRight + '</div></div>' +
         '</div>';
+      if (prevOsScroll) {
+        var nextOsGrid = root.querySelector(".os-grid");
+        if (nextOsGrid) nextOsGrid.scrollTop = prevOsScroll;
+      }
     }
 
     function renderStep1() {

@@ -558,7 +558,16 @@ pre.yaml-box {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 2px 6px 2px 2px;
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
 }
+.os-grid::-webkit-scrollbar { width: 6px; }
+.os-grid::-webkit-scrollbar-track { background: transparent; }
+.os-grid::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+.os-grid::-webkit-scrollbar-thumb:hover { background: #475569; }
 .os-card {
   text-align: left;
   padding: 16px;

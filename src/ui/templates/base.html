@@ -6,7 +6,6 @@
   <title>{% block title %}Image Factory{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css" />
   <script src="/static/vendor/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -65,6 +64,7 @@
   </div>
 
   <div id="toast-wrap" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>
