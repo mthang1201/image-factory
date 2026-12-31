@@ -90,6 +90,6 @@ Write-BootstrapLog 'Applying WinRM authentication and transport settings'
 Set-Item WSMan:\localhost\Service\Auth\Basic -Value $false
 Set-Item WSMan:\localhost\Service\AllowUnencrypted -Value $false
 Write-BootstrapLog 'Adding WinRM HTTPS firewall rule'
-New-NetFirewallRule -Name 'ImageFactoryWinRM' -DisplayName 'Temporary Image Factory WinRM' `
-    -Direction Inbound -Protocol TCP -LocalPort 5986 -Action Allow | Out-Null
+& netsh.exe advfirewall firewall add rule name='ImageFactoryWinRM' dir=in action=allow protocol=TCP localport=5986 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Failed to add WinRM HTTPS firewall rule' }
 Write-BootstrapLog 'Temporary WinRM HTTPS listener is ready'

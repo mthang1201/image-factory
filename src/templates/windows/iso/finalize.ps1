@@ -39,7 +39,8 @@ try {
     Set-ItemProperty $winlogon AutoAdminLogon '0'
     Remove-ItemProperty $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
     Get-ChildItem WSMan:\localhost\Listener | Remove-Item -Recurse -Force
-    Remove-NetFirewallRule -Name ImageFactoryWinRM
+    & netsh.exe advfirewall firewall delete rule name='ImageFactoryWinRM' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to remove WinRM HTTPS firewall rule' }
     Stop-Service WinRM -Force
     Set-Service WinRM -StartupType Disabled
     Get-ChildItem Cert:\LocalMachine\My | Where-Object FriendlyName -EQ 'Temporary Image Factory WinRM' |
