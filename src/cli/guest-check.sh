@@ -2,7 +2,25 @@
 # Executed over fresh SSH access inside a disposable clone.
 set -eu
 if cloud-init status --help >/dev/null 2>&1; then
-    cloud-init status --wait >&2
+    rc=0
+    cloud-init status --wait >&2 || rc=$?
+    if test "$rc" -ne 0; then
+        echo "cloud-init status --wait exited with code $rc" >&2
+        echo "--- cloud-init status --long ---" >&2
+        cloud-init status --long >&2 || true
+        if test -r /run/cloud-init/result.json; then
+            echo "--- /run/cloud-init/result.json ---" >&2
+            cat /run/cloud-init/result.json >&2 || true
+            echo "" >&2
+        fi
+        if test -r /var/log/cloud-init.log; then
+            echo "--- /var/log/cloud-init.log (recent ERROR/WARN/Traceback) ---" >&2
+            grep -E 'ERROR|WARN|Traceback' /var/log/cloud-init.log 2>/dev/null | tail -n 40 >&2 || true
+        fi
+        if test "$rc" -ne 2; then
+            exit "$rc"
+        fi
+    fi
 elif test -d /run/systemd/system && systemctl list-unit-files cloud-final.service >/dev/null 2>&1; then
     deadline=$(($(date +%s) + 180))
     while test "$(date +%s)" -lt "$deadline"; do

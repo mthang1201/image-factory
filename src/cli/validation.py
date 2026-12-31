@@ -7,6 +7,7 @@ import re
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -44,6 +45,7 @@ def check_disk(info, expected_format=None, expected_size=None):
 
 
 VALIDATION_PORT_SLOTS = 64
+GUEST_CHECK_STDERR_LIMIT = 2000
 
 
 def allocate_port(slot=None):
@@ -139,13 +141,22 @@ def boot(image, directory, disk_format, packages, firmware, *,
         while True:
             result = subprocess.run(ssh + [remote],
                                     input=script, text=True, stdout=subprocess.PIPE,
-                                    timeout=180)
-            if result.returncode == 0:
-                break
+                                    stderr=subprocess.PIPE, timeout=180)
             if result.returncode == 255 and vm.poll() is None and time.monotonic() < deadline:
                 time.sleep(2)
                 continue
-            result.check_returncode()
+            if result.stderr:
+                sys.stderr.write(result.stderr)
+                sys.stderr.flush()
+            if result.returncode == 0:
+                break
+            detail = (result.stderr or "").strip()
+            if len(detail) > GUEST_CHECK_STDERR_LIMIT:
+                detail = "..." + detail[-GUEST_CHECK_STDERR_LIMIT:]
+            message = f"Guest validation failed with exit status {result.returncode}"
+            if detail:
+                message = f"{message}: {detail}"
+            raise RuntimeError(message)
         machine, host_key = result.stdout.strip().splitlines()
         if not re.fullmatch(r"[0-9a-f]{32}", machine) or not host_key.startswith("SHA256:"):
             raise ValueError("Invalid machine ID or SSH host fingerprint")
