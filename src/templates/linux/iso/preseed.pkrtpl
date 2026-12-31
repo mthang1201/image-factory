@@ -22,10 +22,9 @@ d-i preseed/early_command string \
         if [ "$archive" = 1 ]; then \
             debconf-set mirror/http/hostname archive.debian.org; \
             debconf-set mirror/http/directory /debian; \
-            printf 'd-i apt-setup/services-select multiselect\n' | debconf-set-selections; \
             echo 'Acquire::Check-Valid-Until "false";' > /etc/apt-archive.conf; \
             mkdir -p /usr/lib/apt-setup/generators; \
-            printf '%s\n' '#!/bin/sh' 'mkdir -p /target/etc/apt/apt.conf.d' 'cp /etc/apt-archive.conf /target/etc/apt/apt.conf.d/99image-factory-archive' > /usr/lib/apt-setup/generators/00archive-valid-until; \
+            printf '%s\n' '#!/bin/sh' '. /usr/share/debconf/confmodule' 'db_set apt-setup/services-select "" || true' 'db_fset apt-setup/services-select seen true || true' 'mkdir -p /target/etc/apt/apt.conf.d' 'cp /etc/apt-archive.conf /target/etc/apt/apt.conf.d/99image-factory-archive' > /usr/lib/apt-setup/generators/00archive-valid-until; \
             chmod +x /usr/lib/apt-setup/generators/00archive-valid-until; \
         fi; \
     fi
