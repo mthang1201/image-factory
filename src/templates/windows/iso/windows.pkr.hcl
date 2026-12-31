@@ -138,7 +138,7 @@ source "qemu" "windows" {
   firmware          = var.firmware
   efi_firmware_code = var.efi_firmware_code != "" ? var.efi_firmware_code : null
   efi_firmware_vars = var.efi_firmware_vars != "" ? var.efi_firmware_vars : null
-  cpu_model         = coalesce(var.cpu_model, var.accelerator == "tcg" ? "max" : "host")
+  cpu_model         = coalesce(var.cpu_model, var.accelerator == "tcg" ? "max" : "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time")
   cpus              = var.cpus
   memory            = var.memory_mb
   disk_interface    = var.disk_bus
@@ -179,10 +179,10 @@ source "qemu" "windows" {
   winrm_use_ssl  = true
   winrm_insecure = true
   winrm_port     = 5986
-  winrm_timeout  = var.accelerator == "tcg" ? "3h" : "50m"
+  winrm_timeout  = var.accelerator == "tcg" ? "3h" : "2h"
 
   shutdown_command = "powershell.exe -NoProfile -Command Start-ScheduledTask -TaskName ImageFactoryFinalize"
-  shutdown_timeout = var.accelerator == "tcg" ? "45m" : "15m"
+  shutdown_timeout = var.accelerator == "tcg" ? "45m" : "25m"
 }
 
 build {

@@ -159,7 +159,7 @@ def prepare_windows(root, template, scratch, plan):
 
 def windows_cpu(accelerator, build_number):
     if accelerator != "tcg":
-        return "host"
+        return "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time"
     if build_number == WINDOWS_RELEASES["windows-server-2025"][0]:
         # Server 2025 needs SSE4.2 and POPCNT and can stall with the TCG max model.
         return "Nehalem"
@@ -231,7 +231,7 @@ def boot_windows(image, directory, disk_format, packages, firmware, *, template,
                     "-b", image, "overlay.qcow2", *([f"{expanded_size}G"] if guest_checks else [])],
                    cwd=directory, check=True)
     cpu = windows_cpu(accelerator, settings.get("build_number", "20348"))
-    timeout_minutes = 45 if accelerator == "tcg" else 15
+    timeout_minutes = 45 if accelerator == "tcg" else 30
     if settings.get("disk_bus") == "virtio-scsi":
         disk = ["-drive", "file=overlay.qcow2,format=qcow2,if=none,id=drive0",
                 "-device", "virtio-scsi-pci,id=scsi0", "-device", "scsi-hd,bus=scsi0.0,drive=drive0"]
