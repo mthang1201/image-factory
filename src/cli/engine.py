@@ -487,13 +487,13 @@ def _iso9660_root_record(media):
     return None
 
 
-def _iso9660_has_path(media, path, *, expect_dir=False):
+def _iso9660_find_entry(media, path, *, expect_dir=False):
     parts = [part.casefold() for part in path.strip("/").split("/") if part]
     if not parts:
-        return False
+        return None
     root_record = _iso9660_root_record(media)
     if root_record is None or len(root_record) < 34:
-        return False
+        return None
     extent = int.from_bytes(root_record[2:6], "little")
     length = int.from_bytes(root_record[10:14], "little")
     for index, target in enumerate(parts):
@@ -516,7 +516,7 @@ def _iso9660_has_path(media, path, *, expect_dir=False):
             name_len = data[pos + 32]
             if 33 + name_len <= rec_len:
                 raw_name = data[pos + 33:pos + 33 + name_len]
-                name = raw_name.decode("ascii", errors="ignore").split(";", 1)[0].casefold()
+                name = raw_name.decode("ascii", errors="ignore").split(";", 1)[0].rstrip(".").casefold()
                 rr_name = _rock_ridge_name(data[pos:pos + rec_len], name_len).casefold()
                 entry_is_dir = bool(flags & 2)
                 if (name == target or rr_name == target) and entry_is_dir == want_dir:
@@ -527,22 +527,86 @@ def _iso9660_has_path(media, path, *, expect_dir=False):
                     break
             pos += rec_len
         if found is None:
-            return False
+            return None
         extent, length = found
-    return True
+    return extent, length
+
+
+def _iso9660_has_path(media, path, *, expect_dir=False):
+    return _iso9660_find_entry(media, path, expect_dir=expect_dir) is not None
+
+
+def _iso9660_read_text(media, path, *, max_bytes=65536):
+    entry = _iso9660_find_entry(media, path, expect_dir=False)
+    if entry is None:
+        return None
+    extent, length = entry
+    media.seek(extent * 2048)
+    return media.read(min(length, max_bytes)).decode("utf-8", errors="replace").strip()
 
 
 def detect_iso_bios_bootloader(source):
-    """Detect whether an ISO boots BIOS via ISOLINUX or GRUB2."""
+    """Detect whether an ISO boots BIOS via ISOLINUX (with or without gfxboot) or GRUB2."""
     try:
         with Path(source).open("rb") as media:
             if _iso9660_has_path(media, "/isolinux/isolinux.bin"):
+                if _iso9660_has_path(media, "/isolinux/bootlogo"):
+                    return "isolinux-gfxboot"
                 return "isolinux"
-            if _iso9660_has_path(media, "/boot/grub2/grub.cfg"):
+            if _iso9660_has_path(media, "/boot/grub2/grub.cfg") or _iso9660_has_path(media, "/boot/grub/grub.cfg"):
                 return "grub"
     except OSError:
         pass
     return "isolinux"
+
+
+def iso_has_minimal_autoinstall_source(source):
+    """Return True if an ISO 9660 image provides /casper/install-sources.yaml for minimal autoinstall."""
+    try:
+        with Path(source).open("rb") as media:
+            return _iso9660_has_path(media, "/casper/install-sources.yaml")
+    except OSError:
+        return False
+
+
+def validate_iso_installer(source, installer):
+    """Fail fast when a Linux ISO is incompatible with the selected unattended installer."""
+    if installer not in {"preseed", "autoinstall"}:
+        return
+    try:
+        with Path(source).open("rb") as media:
+            if _iso9660_root_record(media) is None:
+                return
+            has_casper = _iso9660_has_path(media, "/casper/vmlinuz")
+            if installer == "preseed":
+                di_kernels = (
+                    "/install/vmlinuz",
+                    "/install.amd/vmlinuz",
+                    "/install.a64/vmlinuz",
+                    "/linux",
+                )
+                if has_casper and not any(_iso9660_has_path(media, path) for path in di_kernels):
+                    raise ValueError(
+                        "This ISO is a live-server image (/casper/vmlinuz without a Debian Installer kernel) "
+                        "and does not support debian-preseed. Use mini.iso or a legacy server ISO for "
+                        "debian-preseed, or use ubuntu-autoinstall for Ubuntu 20.04+ live-server ISOs."
+                    )
+            elif installer == "autoinstall":
+                if not has_casper:
+                    raise ValueError(
+                        "This ISO does not contain /casper/vmlinuz required by ubuntu-autoinstall. "
+                        "Use an Ubuntu 20.04+ live-server ISO, or use debian-preseed for Debian or legacy Ubuntu ISOs."
+                    )
+                disk_info = _iso9660_read_text(media, "/.disk/info") or ""
+                match = re.search(r"\bUbuntu(?:-Server)?\s+(16\.04|18\.04)(?:\.\d+)?\b", disk_info, re.IGNORECASE)
+                if match:
+                    version = match.group(1)
+                    raise ValueError(
+                        f"Ubuntu {version} live-server does not support Subiquity autoinstall "
+                        "(autoinstall requires Ubuntu 20.04+). Use mini.iso or a legacy server ISO with debian-preseed."
+                    )
+    except OSError:
+        return
 
 
 def iso_has_install_repository(source):
@@ -888,15 +952,20 @@ def run_build(root, plan):
                     if plan.source["kind"] == "iso":
                         installer = linux_installer(recipe.adapter)
                         install_repository = plan.source.get("install_repository", "")
-                        guest_vars.update(installer=installer,
-                                          install_repository=install_repository)
+                        validate_iso_installer(source, installer)
+                        guest_vars.update(
+                            installer=installer,
+                            install_repository=install_repository,
+                            bios_bootloader=detect_iso_bios_bootloader(source),
+                        )
                         if installer == "kickstart":
                             if not install_repository and not iso_has_install_repository(source):
                                 raise ValueError(
                                     "Kickstart ISO has no embedded package repository (looks like a boot/netinstall ISO). "
                                     "Use a minimal/DVD ISO or specify --install-repository (source.install_repository)."
                                 )
-                            guest_vars["bios_bootloader"] = detect_iso_bios_bootloader(source)
+                        elif installer == "autoinstall":
+                            guest_vars["autoinstall_minimal_source"] = iso_has_minimal_autoinstall_source(source)
                     else:
                         guest_vars["package_manager"] = family
                 recipe.source.sha256 = plan.source["sha256"]

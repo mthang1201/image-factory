@@ -57,6 +57,11 @@ variable "bios_bootloader" {
   default = "isolinux"
 }
 
+variable "autoinstall_minimal_source" {
+  type    = bool
+  default = true
+}
+
 variable "install_repository" {
   type    = string
   default = ""
@@ -130,6 +135,16 @@ locals {
       " inst.ks=${local.answer_url}/kickstart.cfg inst.text ip=dhcp console=${local.console},115200n8<enter>",
     ]
   }
+  gfxboot = {
+    preseed = [
+      "<esc><wait><esc><wait><enter><wait>",
+      "/install/vmlinuz initrd=/install/initrd.gz ${local.preseed}<enter>",
+    ]
+    autoinstall = [
+      "<esc><wait><esc><wait><enter><wait>",
+      "/casper/vmlinuz initrd=/casper/initrd autoinstall console=${local.console},115200n8 ---<enter>",
+    ]
+  }
   grub = {
     preseed = [
       "c<wait>",
@@ -174,10 +189,18 @@ source "qemu" "linux" {
   host_port_min    = var.host_port_min
   host_port_max    = var.host_port_max
   boot_wait        = local.arm ? "25s" : "8s"
-  boot_command = split("|", var.installer == "autoinstall" ? join("|", local.auto) : (
+  boot_command = split("|", var.installer == "autoinstall" ? (
+    !local.arm && var.bios_bootloader == "isolinux-gfxboot"
+    ? join("|", local.gfxboot.autoinstall)
+    : join("|", local.auto)
+    ) : (
     local.arm || (var.installer == "kickstart" && var.bios_bootloader == "grub")
     ? join("|", local.grub[var.installer])
-    : join("|", local.bios[var.installer])
+    : (
+      var.installer == "preseed" && var.bios_bootloader == "isolinux-gfxboot"
+      ? join("|", local.gfxboot.preseed)
+      : join("|", local.bios[var.installer])
+    )
   ))
   http_bind_address = "127.0.0.1"
   http_port_min     = var.http_port_min
@@ -211,7 +234,8 @@ source "qemu" "linux" {
   cd_content = var.installer == "autoinstall" ? {
     "meta-data" = "instance-id: iid-build-${basename(var.work_dir)}\nlocal-hostname: factory-build\n"
     "user-data" = templatefile("${abspath(path.root)}/autoinstall.pkrtpl", {
-      public_key = trimspace(file("${var.work_dir}/build_key.pub"))
+      public_key     = trimspace(file("${var.work_dir}/build_key.pub"))
+      minimal_source = var.autoinstall_minimal_source
     })
   } : {}
 

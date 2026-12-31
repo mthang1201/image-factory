@@ -6,8 +6,10 @@ autoinstall:
   locale: en_US.UTF-8
   keyboard:
     layout: us
+%{~ if minimal_source }
   source:
     id: ubuntu-server-minimal
+%{~ endif }
   identity:
     hostname: factory-build
     username: factory-build
@@ -20,5 +22,19 @@ autoinstall:
     allow-pw: false
     authorized-keys:
       - ${public_key}
+  error-commands:
+    - |
+      out=/dev/console
+      [ -w "$out" ] || out=/dev/ttyS0
+      [ -w "$out" ] || out=/dev/ttyAMA0
+      {
+        echo "=== IMAGE-FACTORY AUTOINSTALL ERROR ==="
+        for f in /var/log/installer/curtin-install.log /var/log/installer/subiquity-server-debug.log /var/crash/*.crash; do
+          [ -r "$f" ] || continue
+          echo "--- $f (tail) ---"
+          tail -n 200 "$f" 2>/dev/null || true
+        done
+        echo "=== END AUTOINSTALL ERROR ==="
+      } > "$out" 2>&1 || true
   late-commands:
     - curtin in-target -- sh -c 'printf "factory-build ALL=(ALL) NOPASSWD:ALL\n" > /etc/sudoers.d/91-image-factory && chmod 0440 /etc/sudoers.d/91-image-factory'
