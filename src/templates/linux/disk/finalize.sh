@@ -1,8 +1,12 @@
 #!/bin/sh
 # Runs as a transient root service after Packer releases the SSH session.
 set -eu
+if test -c /dev/console && test -w /dev/console; then
+    exec >>/dev/console 2>&1
+fi
 loginctl terminate-user factory-build || true
-userdel --remove --force factory-build
+userdel --force factory-build
+rm -rf /home/factory-build /var/spool/mail/factory-build /var/mail/factory-build
 rm -f /etc/sudoers.d/90-cloud-init-users /etc/sudoers.d/91-image-factory /root/.ssh/authorized_keys
 if command -v dnf >/dev/null 2>&1; then
     dnf clean all
