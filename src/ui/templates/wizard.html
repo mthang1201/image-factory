@@ -30,6 +30,7 @@
       yamlText: "",
       step: 1,
       family: "linux",
+      osSearch: "",
       sourceMode: initImg && initImg.discovered_local ? "discovered" : "catalog",
       selectedImageId: initImg ? initImg.id : "",
       showAltSources: false,
@@ -275,9 +276,14 @@
     function renderStep1() {
       var shown = BOOT.base_images.filter(function (i) { return i.family === state.family; });
       var installedCount = shown.filter(function (i) { return i.installed; }).length;
+      var qTokens = state.osSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      var filtered = qTokens.length ? shown.filter(function (img) {
+        var hay = (img.title + " " + img.id + " " + img.subtitle + " " + img.adapter).toLowerCase();
+        return qTokens.every(function (tok) { return hay.indexOf(tok) >= 0; });
+      }) : shown;
       var usingCard = state.sourceMode === "catalog" || state.sourceMode === "discovered";
 
-      var cards = shown.map(function (img) {
+      var cards = filtered.length ? filtered.map(function (img) {
         var sel = usingCard && state.selectedImageId === img.id;
         var rightMeta = img.installed
           ? '<span class="installed-ok">Installed ✓</span>'
@@ -286,7 +292,14 @@
           '<div class="os-card-title">' + esc(img.title) + '</div>' +
           '<div class="os-card-meta"><span>' + esc(img.subtitle) + '</span>' + rightMeta + '</div>' +
         '</button>';
-      }).join("");
+      }).join("") : '<div class="col-span-2" style="padding:20px;text-align:center;font-size:12px;color:#64748b;">No matching base images. <button type="button" class="btn-link" onclick="WZ.searchOs(\'\')">Clear search</button></div>';
+
+      var countLabel = qTokens.length
+        ? (filtered.length + ' of ' + shown.length + ' shown · ' + installedCount + ' installed')
+        : (installedCount + ' installed');
+      var searchPlaceholder = state.family === "windows"
+        ? "Search Windows Server images (e.g. 2022, 2025, 2019)..."
+        : "Search Linux images (e.g. ubuntu 24, rocky 9, debian, centos)...";
 
       var altBody = "";
       if (state.showAltSources) {
@@ -319,12 +332,15 @@
       }
 
       return '<div class="stack-6">' +
-        '<div class="row-between">' +
-          '<div class="segmented segmented-dark">' +
-            '<button type="button" class="seg-btn ' + (state.family === "linux" ? "active" : "") + '" onclick="WZ.setFamily(\'linux\')">Linux</button>' +
-            '<button type="button" class="seg-btn ' + (state.family === "windows" ? "active" : "") + '" onclick="WZ.setFamily(\'windows\')">Windows Server</button>' +
+        '<div class="stack-3">' +
+          '<div class="row-between">' +
+            '<div class="segmented segmented-dark">' +
+              '<button type="button" class="seg-btn ' + (state.family === "linux" ? "active" : "") + '" onclick="WZ.setFamily(\'linux\')">Linux</button>' +
+              '<button type="button" class="seg-btn ' + (state.family === "windows" ? "active" : "") + '" onclick="WZ.setFamily(\'windows\')">Windows Server</button>' +
+            '</div>' +
+            '<span class="tabular" style="font-size:12px;color:#94a3b8;">' + countLabel + '</span>' +
           '</div>' +
-          '<span class="tabular" style="font-size:12px;color:#94a3b8;">' + installedCount + ' installed</span>' +
+          '<input id="os-search" type="text" class="ctrl" value="' + esc(state.osSearch) + '" placeholder="' + searchPlaceholder + '" oninput="WZ.searchOs(this.value)" />' +
         '</div>' +
         '<div class="os-grid">' + cards + '</div>' +
         '<div class="row-between divider-top">' +
@@ -505,6 +521,7 @@
       setStep: function (n) { state.step = n; state.errors = []; state.dryRunOk = false; render(); },
       setFamily: function (fam) {
         state.family = fam;
+        state.osSearch = "";
         state.showAltSources = false;
         var img = pickInitialImage(fam);
         if (img) {
@@ -543,6 +560,16 @@
         state.errors = [];
         state.dryRunOk = false;
         render();
+      },
+      searchOs: function (val) {
+        state.osSearch = val;
+        var el = document.getElementById("os-search");
+        var pos = el ? el.selectionStart : val.length;
+        render();
+        var grid = document.querySelector("#wizard-root .os-grid");
+        if (grid) grid.scrollTop = 0;
+        var next = document.getElementById("os-search");
+        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
       },
       setFormat: function (f) { state.format = f; render(); },
       toggleAlt: function () {
