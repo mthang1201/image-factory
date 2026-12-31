@@ -11,6 +11,23 @@ d-i preseed/early_command string \
     if grep -qi ubuntu /etc/lsb-release /etc/os-release /cdrom/.disk/info 2>/dev/null; then \
         debconf-set mirror/http/hostname "${ubuntu_mirror_host}"; \
         debconf-set mirror/http/directory "${ubuntu_mirror_path}"; \
+    else \
+        codename=$(cat /cdrom/.disk/codename 2>/dev/null || debconf-get cdrom/codename 2>/dev/null || true); \
+        archive=0; \
+        if grep -Eqi 'wheezy|jessie|stretch|buster' /cdrom/.disk/codename /cdrom/.disk/info /etc/os-release /etc/lsb-release 2>/dev/null; then \
+            archive=1; \
+        elif [ -n "$codename" ] && ! wget -qO /dev/null "http://deb.debian.org/debian/dists/$codename/Release" && wget -qO /dev/null "http://archive.debian.org/debian/dists/$codename/Release"; then \
+            archive=1; \
+        fi; \
+        if [ "$archive" = 1 ]; then \
+            debconf-set mirror/http/hostname archive.debian.org; \
+            debconf-set mirror/http/directory /debian; \
+            printf 'd-i apt-setup/services-select multiselect\n' | debconf-set-selections; \
+            echo 'Acquire::Check-Valid-Until "false";' > /etc/apt-archive.conf; \
+            mkdir -p /usr/lib/apt-setup/generators; \
+            printf '%s\n' '#!/bin/sh' 'mkdir -p /target/etc/apt/apt.conf.d' 'cp /etc/apt-archive.conf /target/etc/apt/apt.conf.d/99image-factory-archive' > /usr/lib/apt-setup/generators/00archive-valid-until; \
+            chmod +x /usr/lib/apt-setup/generators/00archive-valid-until; \
+        fi; \
     fi
 d-i passwd/root-login boolean false
 d-i passwd/user-fullname string Image Factory

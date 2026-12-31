@@ -1,10 +1,21 @@
 #!/bin/sh
 set -eu
 if command -v cloud-init >/dev/null 2>&1; then
-    rc=0
-    sudo cloud-init status --wait || rc=$?
-    if test "$rc" -ne 0 && test "$rc" -ne 2; then
-        exit "$rc"
+    if cloud-init status --help >/dev/null 2>&1; then
+        rc=0
+        sudo cloud-init status --wait || rc=$?
+        if test "$rc" -ne 0 && test "$rc" -ne 2; then
+            exit "$rc"
+        fi
+    elif test -d /run/systemd/system && systemctl list-unit-files cloud-final.service >/dev/null 2>&1; then
+        deadline=$(($(date +%s) + 180))
+        while test "$(date +%s)" -lt "$deadline"; do
+            state=$(systemctl show -p ActiveState cloud-final.service 2>/dev/null | cut -d= -f2)
+            case "$state" in
+                activating|reloading) sleep 1 ;;
+                *) break ;;
+            esac
+        done
     fi
 fi
 if command -v dnf >/dev/null 2>&1; then

@@ -218,7 +218,7 @@ source "qemu" "linux" {
   ssh_username         = "factory-build"
   ssh_private_key_file = "${var.work_dir}/build_key"
   ssh_timeout          = "35m"
-  shutdown_command     = "sudo systemd-run --quiet --on-active=3s /bin/sh /run/image-factory-finalize"
+  shutdown_command     = "sudo systemd-run -- /bin/sh -c 'sleep 3; exec /bin/sh /run/image-factory-finalize'"
   shutdown_timeout     = "3m"
 }
 

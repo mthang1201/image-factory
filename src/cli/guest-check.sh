@@ -1,9 +1,28 @@
 #!/bin/sh
 # Executed over fresh SSH access inside a disposable clone.
 set -eu
-cloud-init status --wait >&2
-test "$(cloud-id)" = nocloud
-test "$(cloud-init query instance_id)" = "$1"
+if cloud-init status --help >/dev/null 2>&1; then
+    cloud-init status --wait >&2
+elif test -d /run/systemd/system && systemctl list-unit-files cloud-final.service >/dev/null 2>&1; then
+    deadline=$(($(date +%s) + 180))
+    while test "$(date +%s)" -lt "$deadline"; do
+        state=$(systemctl show -p ActiveState cloud-final.service 2>/dev/null | cut -d= -f2)
+        case "$state" in
+            activating|reloading) sleep 1 ;;
+            *) break ;;
+        esac
+    done
+fi
+if command -v cloud-id >/dev/null 2>&1; then
+    test "$(cloud-id)" = nocloud
+else
+    grep -qi nocloud /var/lib/cloud/instance/datasource
+fi
+if cloud-init query --help >/dev/null 2>&1; then
+    test "$(cloud-init query instance_id)" = "$1"
+else
+    test "$(cat /var/lib/cloud/data/instance-id)" = "$1"
+fi
 if getent passwd factory-build >/dev/null || test -e /home/factory-build; then
     echo "Build account or home survived generalization" >&2
     exit 1
