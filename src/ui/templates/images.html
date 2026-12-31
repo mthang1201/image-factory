@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Images — Image Factory{% endblock %}
+
+{% block content %}
+<div class="container-wide stack-6">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Images</h1>
+      <p class="page-sub">Active builds and ready-to-use VM images.</p>
+    </div>
+    <form id="filter-form" class="toolbar" method="get" action="/"
+          hx-get="/partials/images-table" hx-target="#images-table-wrap" hx-push-url="false"
+          hx-trigger="change, keyup delay:200ms from:#images-search">
+      <input type="hidden" name="status" id="filter-status" value="{{ filter_status }}" />
+      <div class="segmented" role="tablist">
+        {% for val, label in [("all", "All"), ("building", "Building"), ("ready", "Ready"), ("failed", "Failed")] %}
+          <button type="button"
+                  class="seg-btn {% if filter_status == val %}active{% endif %}"
+                  onclick="document.getElementById('filter-status').value='{{ val }}'; this.parentElement.querySelectorAll('.seg-btn').forEach(b=>b.classList.remove('active')); this.classList.add('active'); htmx.trigger('#filter-form', 'change');">
+            {{ label }}
+          </button>
+        {% endfor %}
+      </div>
+      <input id="images-search" name="q" type="text" value="{{ filter_q }}" placeholder="Search images..." class="ctrl ctrl-sm" />
+    </form>
+  </div>
+
+  <div id="images-table-wrap"
+       hx-get="/partials/images-table"
+       hx-include="#filter-form"
+       {% if building_count > 0 %}hx-trigger="every 4s"{% endif %}>
+    {% include "partials/images_table.html" %}
+  </div>
+</div>
+{% endblock %}

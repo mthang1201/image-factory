@@ -1,0 +1,69 @@
+<div class="surface">
+  {% if not filtered_images %}
+    <div class="empty-state">
+      {% if images %}
+        <p>No images match the current filter.</p>
+      {% else %}
+        <p>No images built yet. Create your first Linux or Windows VM image to get started.</p>
+        <a href="/create" class="btn btn-primary">Create Image</a>
+      {% endif %}
+    </div>
+  {% else %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Image</th>
+            <th>Status</th>
+            <th>Output</th>
+            <th class="text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for img in filtered_images %}
+            <tr class="clickable" onclick="window.location.href='/images/{{ img.id }}'">
+              <td>
+                <div class="row-title">{{ img.name }}<span class="row-ver">v{{ img.version }}</span></div>
+                <div class="row-sub">{{ img.os_label }} · {{ img.arch }}</div>
+              </td>
+              <td>
+                {% if img.status == 'building' %}
+                  <div class="status-label status-building">
+                    <span class="status-dot"></span>Building · Step {{ img.step }}/4
+                  </div>
+                  <div class="progress-mini"><span style="width: {{ [15, img.step * 25]|max }}%"></span></div>
+                {% elif img.status == 'ready' %}
+                  <span class="status-label status-ready"><span class="status-dot"></span>Ready</span>
+                {% elif img.status == 'unvalidated' %}
+                  <span class="status-label status-unvalidated"><span class="status-dot"></span>Unvalidated</span>
+                {% elif img.status == 'cancelled' %}
+                  <span class="status-label status-cancelled"><span class="status-dot"></span>Cancelled</span>
+                {% else %}
+                  <span class="status-label status-failed"><span class="status-dot"></span>Failed</span>
+                {% endif %}
+              </td>
+              <td class="tabular" style="font-size:12px;color:#cbd5e1;white-space:nowrap;">
+                <span class="mono" style="text-transform:uppercase;">{{ img.format }}</span>
+                <span style="color:#475569;margin:0 4px;">·</span>
+                {% if img.size_label %}
+                  {{ img.size_label }}
+                {% elif img.virtual_gib %}
+                  {{ img.virtual_gib }} GiB target
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+              <td class="text-right" style="white-space:nowrap;" onclick="event.stopPropagation()">
+                {% if img.status in ('ready', 'unvalidated') and img.filename %}
+                  <a href="/api/outputs/{{ img.filename }}/download" class="btn btn-secondary btn-sm" style="color:#93c5fd;">Download</a>
+                {% else %}
+                  <a href="/images/{{ img.id }}" class="btn btn-secondary btn-sm">View Logs</a>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</div>

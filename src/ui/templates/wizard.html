@@ -1,0 +1,675 @@
+{% extends "base.html" %}
+{% block title %}Create Image — Image Factory{% endblock %}
+
+{% block content %}
+<div class="container-narrow stack-6" id="wizard-root"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var BOOT = {{ bootstrap|tojson }};
+    var esc = window.IF.esc;
+
+    var POPULAR_IDS = ["docker", "nginx", "postgresql", "redis", "nodejs", "git", "ansible-core", "monitoring-tools"];
+    var STARTER_PRESETS = {
+      "Base only": [],
+      "Web Server": ["nginx", "git", "monitoring-tools"],
+      "Docker Host": ["docker-compose", "git", "monitoring-tools"],
+      "Database Node": ["postgresql", "redis", "lvm-tools"],
+    };
+
+    function pickInitialImage(family) {
+      var list = BOOT.base_images.filter(function (i) { return i.family === family; });
+      return list[0] || null;
+    }
+
+    var initImg = pickInitialImage("linux");
+    var state = {
+      yamlMode: false,
+      yamlText: "",
+      step: 1,
+      family: "linux",
+      sourceMode: initImg && initImg.discovered_local ? "discovered" : "catalog",
+      selectedImageId: initImg ? initImg.id : "",
+      showAltSources: false,
+      localPath: "",
+      localSha256: "",
+      urlValue: "",
+      urlSha256: "",
+      previousPath: BOOT.previous_outputs[0] ? BOOT.previous_outputs[0].rel_path : "",
+      adapter: initImg ? initImg.adapter : "ubuntu-autoinstall",
+      arch: initImg ? initImg.arch : "amd64",
+      format: "qcow2",
+      // Linux customization
+      components: [],
+      activePreset: "Base only",
+      swSearch: "",
+      extraPackages: "",
+      packageMode: "auto",
+      updateOs: false,
+      showAdvSw: false,
+      newPresetName: "",
+      // Windows customization
+      winEdition: "ServerStandardEval",
+      winFirmware: "bios",
+      winSecureBoot: false,
+      winIndex: 2,
+      winDiskBus: "virtio",
+      winBalloon: false,
+      winVirtio: BOOT.windows_media.default_virtio || "",
+      winCloudbase: BOOT.windows_media.default_cloudbase || "",
+      winKms: "",
+      showWinAdv: !BOOT.windows_media.ready,
+      // Review
+      name: defaultName(initImg),
+      version: "1.0.0",
+      cpus: 2,
+      memoryMb: initImg && initImg.kind === "iso" ? 3072 : 1536,
+      diskSizeGib: initImg && initImg.kind === "iso" ? 14 : (initImg && initImg.adapter === "rhel-kickstart" ? 20 : 8),
+      showResources: false,
+      showYamlPreview: false,
+      errors: [],
+      dryRunOk: false,
+      submitting: false,
+    };
+
+    if (BOOT.rebuild) {
+      var rb = BOOT.rebuild;
+      state.family = rb.family || "linux";
+      state.adapter = rb.adapter || "ubuntu-autoinstall";
+      state.arch = rb.arch || "amd64";
+      state.format = rb.format || "qcow2";
+      state.name = rb.name || state.name;
+      state.version = rb.version || "1.0.0";
+      state.components = (rb.components || []).filter(function (c) {
+        return c !== "cloud-init" && c !== "qemu-guest-agent" && c !== "virtio" && c !== "cloudbase-init";
+      });
+      if (rb.recipe_yaml) {
+        state.yamlText = rb.recipe_yaml;
+        state.yamlMode = true;
+      }
+    }
+
+    function defaultName(img) {
+      if (!img) return "custom-image";
+      if (img.family === "windows") return img.id.replace(/-amd64$/, "");
+      if (img.discovered_local) {
+        return img.title.replace(/\.(iso|img|qcow2|raw|vdi|vmdk)$/i, "").toLowerCase().replace(/[^a-z0-9.-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 48) || "custom-linux";
+      }
+      return img.id.split("-")[0] + "-custom";
+    }
+
+    function currentBase() {
+      return BOOT.base_images.find(function (i) { return i.id === state.selectedImageId; }) || null;
+    }
+
+    function minResources() {
+      if (state.family === "windows") return { mem: 4096, disk: 32 };
+      var img = currentBase();
+      var isIso = (state.sourceMode === "catalog" || state.sourceMode === "discovered")
+        ? (img && img.kind === "iso")
+        : state.localPath.toLowerCase().endsWith(".iso");
+      return isIso ? { mem: 3072, disk: 12 } : { mem: 1024, disk: 4 };
+    }
+
+    function buildPayload() {
+      var img = currentBase();
+      if (state.yamlMode) {
+        return { yaml_mode: true, recipe_yaml: state.yamlText };
+      }
+      return {
+        yaml_mode: false,
+        name: state.name,
+        version: state.version,
+        adapter: state.adapter,
+        arch: state.arch,
+        format: state.format,
+        source_mode: state.sourceMode === "discovered" ? "local" : state.sourceMode,
+        source_id: state.sourceMode === "catalog" ? state.selectedImageId : null,
+        os_label: img ? img.title : state.adapter,
+        local_path: state.sourceMode === "discovered" ? (img ? img.installed_path : "") : state.localPath,
+        source_kind: state.sourceMode === "discovered" ? (img ? img.kind : "iso") : (state.localPath.toLowerCase().endsWith(".iso") ? "iso" : "disk"),
+        source_sha256: state.sourceMode === "url" ? state.urlSha256 : state.localSha256,
+        url: state.urlValue,
+        previous_path: state.previousPath,
+        components: state.components,
+        extra_packages: state.extraPackages,
+        package_mode: state.packageMode,
+        update_os: state.updateOs,
+        win_edition: state.winEdition,
+        win_firmware: state.winFirmware,
+        win_secure_boot: state.winSecureBoot,
+        win_index: Number(state.winIndex) || 2,
+        win_disk_bus: state.winDiskBus,
+        win_balloon: state.winBalloon,
+        win_virtio: state.winVirtio,
+        win_cloudbase: state.winCloudbase,
+        win_kms: state.winKms,
+        cpus: Number(state.cpus) || 2,
+        memory_mb: Number(state.memoryMb) || 1536,
+        disk_size_gib: Number(state.diskSizeGib) || 8,
+      };
+    }
+
+    function generateYamlPreview() {
+      var img = currentBase();
+      var lines = [
+        "schema_version: 1",
+        "name: " + (state.name || "custom-image"),
+        "version: " + (state.version || "1.0.0"),
+        "adapter: " + state.adapter,
+        "architecture: " + state.arch,
+        "source:",
+      ];
+      if (state.sourceMode === "discovered" && img) {
+        lines.push("  type: local", "  kind: " + img.kind, "  path: " + img.installed_path);
+      } else if (state.sourceMode === "catalog") {
+        lines.push("  type: catalog", "  id: " + state.selectedImageId);
+      } else if (state.sourceMode === "local") {
+        lines.push("  type: local", "  kind: " + (state.localPath.toLowerCase().endsWith(".iso") ? "iso" : "disk"), "  path: " + state.localPath);
+      } else if (state.sourceMode === "url") {
+        lines.push("  type: url", "  kind: disk", "  url: " + state.urlValue);
+        if (state.urlSha256) lines.push("  sha256: " + state.urlSha256);
+      } else {
+        lines.push("  type: local", "  kind: disk", "  path: " + state.previousPath);
+      }
+      if (state.family === "windows") {
+        lines.push("windows:", "  edition: " + state.winEdition, "  image_index: " + state.winIndex, "  disk_bus: " + state.winDiskBus, "  firmware: " + state.winFirmware);
+        if (state.winSecureBoot) lines.push("  secure_boot: true");
+        if (state.winKms) lines.push("  kms_host: " + state.winKms);
+        if (state.winVirtio) lines.push("  virtio_iso:", "    path: " + state.winVirtio);
+        if (state.winCloudbase) lines.push("  cloudbase_init_msi:", "    path: " + state.winCloudbase);
+      } else {
+        lines.push("customization:", "  components:" + (state.components.length ? "" : " []"));
+        state.components.forEach(function (c) { lines.push("    - " + c); });
+        var extra = state.extraPackages.split(/[\s,]+/).filter(Boolean);
+        if (extra.length) {
+          lines.push("  packages:");
+          extra.forEach(function (p) { lines.push("    - " + p); });
+        }
+        if (state.packageMode !== "auto") lines.push("  package_mode: " + state.packageMode);
+        if (state.updateOs) lines.push("  update_os: true");
+      }
+      lines.push("build:", "  cpus: " + state.cpus, "  memory_mb: " + state.memoryMb, "  disk_size_gib: " + state.diskSizeGib);
+      lines.push("output:", "  format: " + state.format);
+      lines.push("validation:", "  boot_test: true");
+      return lines.join("\n") + "\n";
+    }
+
+    function mergedPresets() {
+      var out = {};
+      Object.keys(STARTER_PRESETS).forEach(function (k) { out[k] = { components: STARTER_PRESETS[k], packages: "" }; });
+      var saved = (BOOT.presets && BOOT.presets[state.adapter]) || {};
+      Object.keys(saved).forEach(function (k) {
+        out[k] = { components: saved[k].components || [], packages: (saved[k].packages || []).join(" ") };
+      });
+      return out;
+    }
+
+    function render() {
+      var root = document.getElementById("wizard-root");
+      var devNotice = !BOOT.host_ready
+        ? '<div class="alert alert-warn">This host cannot launch QEMU/Packer builds (' + esc(BOOT.host_reason || "missing prerequisites") + '). You can still configure recipes and run Dry-Run checks.</div>'
+        : "";
+
+      var header =
+        '<div class="row-between">' +
+          '<a href="/" class="back-link"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>Back to Images</a>' +
+          '<button type="button" class="btn-link" onclick="WZ.toggleYaml()">' + (state.yamlMode ? "Switch to Guided Wizard" : "Import YAML") + '</button>' +
+        '</div>';
+
+      if (state.yamlMode) {
+        root.innerHTML = header + devNotice +
+          '<div class="surface">' +
+            '<div class="card-body stack-4">' +
+              '<div><h1 class="page-title" style="font-size:20px;">Build from Recipe YAML</h1><p class="page-sub">Paste a <span class="mono">recipe.yaml</span> to validate or start a build directly.</p></div>' +
+              '<textarea class="ctrl-yaml" rows="18" spellcheck="false" oninput="WZ.setYaml(this.value)">' + esc(state.yamlText || generateYamlPreview()) + '</textarea>' +
+              renderFeedback() +
+            '</div>' +
+            '<div class="card-footer">' +
+              '<a href="/" class="btn btn-ghost">Cancel</a>' +
+              '<div class="row-gap">' +
+                '<button type="button" class="btn btn-secondary" onclick="WZ.dryRun()">Dry-Run Check</button>' +
+                '<button type="button" class="btn btn-primary" onclick="WZ.submitBuild()" ' + (state.submitting ? "disabled" : "") + '>' + (state.submitting ? "Starting..." : "Build Image") + '</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        return;
+      }
+
+      var steps = [[1, "Base OS"], [2, "Customize"], [3, "Review & Build"]];
+      var stepBar = '<div class="wizard-steps">' + steps.map(function (s, idx) {
+        var n = s[0], lbl = s[1];
+        var cls = state.step === n ? "active" : (state.step > n ? "done" : "");
+        var btn = '<button type="button" class="wstep ' + cls + '" ' + (n <= state.step ? 'onclick="WZ.setStep(' + n + ')"' : 'disabled') + '>' +
+          '<span class="wstep-num">' + (state.step > n ? "✓" : n) + '</span><span>' + lbl + '</span></button>';
+        var line = idx < 2 ? '<span class="wstep-line ' + (state.step > n ? "done" : "") + '"></span>' : "";
+        return btn + line;
+      }).join("") + '</div>';
+
+      var body = state.step === 1 ? renderStep1() : (state.step === 2 ? renderStep2() : renderStep3());
+      var footerLeft = state.step === 1
+        ? '<a href="/" class="btn btn-ghost">Cancel</a>'
+        : '<button type="button" class="btn btn-ghost" onclick="WZ.setStep(' + (state.step - 1) + ')">← Back</button>';
+      var footerRight = state.step === 3
+        ? '<button type="button" class="btn btn-secondary" onclick="WZ.dryRun()">Dry-Run Check</button>' +
+          '<button type="button" class="btn btn-primary" onclick="WZ.submitBuild()" ' + (state.submitting ? "disabled" : "") + '>' + (state.submitting ? "Starting..." : "Build Image") + '</button>'
+        : '<button type="button" class="btn btn-primary" onclick="WZ.setStep(' + (state.step + 1) + ')">Continue →</button>';
+
+      root.innerHTML = header +
+        '<div><h1 class="page-title">Create Image</h1>' + stepBar + '</div>' +
+        devNotice +
+        '<div class="surface">' +
+          '<div class="card-body">' + body + '</div>' +
+          '<div class="card-footer">' + footerLeft + '<div class="row-gap">' + footerRight + '</div></div>' +
+        '</div>';
+    }
+
+    function renderStep1() {
+      var shown = BOOT.base_images.filter(function (i) { return i.family === state.family; });
+      var installedCount = shown.filter(function (i) { return i.installed; }).length;
+      var usingCard = state.sourceMode === "catalog" || state.sourceMode === "discovered";
+
+      var cards = shown.map(function (img) {
+        var sel = usingCard && state.selectedImageId === img.id;
+        var rightMeta = img.installed
+          ? '<span class="installed-ok">Installed ✓</span>'
+          : '<span class="tabular">' + esc(img.size_label) + '</span>';
+        return '<button type="button" class="os-card ' + (sel ? "selected" : "") + '" onclick="WZ.pickBase(' + esc(JSON.stringify(img.id)) + ')">' +
+          '<div class="os-card-title">' + esc(img.title) + '</div>' +
+          '<div class="os-card-meta"><span>' + esc(img.subtitle) + '</span>' + rightMeta + '</div>' +
+        '</button>';
+      }).join("");
+
+      var altBody = "";
+      if (state.showAltSources) {
+        var tabs = state.family === "linux"
+          ? '<div class="row-between"><div class="row-gap">' +
+              [["local", "Local File"], ["url", "HTTPS URL"], ["previous", "Previous Build"]].map(function (t) {
+                return '<button type="button" class="preset-btn ' + (state.sourceMode === t[0] ? "active" : "") + '" onclick="WZ.setAltMode(\'' + t[0] + '\')">' + t[1] + '</button>';
+              }).join("") +
+            '</div><button type="button" class="disclosure-btn" onclick="WZ.closeAlt()">← Use Base OS above</button></div>'
+          : '<div class="row-between"><span style="font-size:12px;font-weight:500;color:#cbd5e1;">Local ISO path</span><button type="button" class="disclosure-btn" onclick="WZ.closeAlt()">← Use Base OS above</button></div>';
+
+        var fields = "";
+        if (state.sourceMode === "url") {
+          fields = '<input type="url" class="ctrl mono" placeholder="https://cloud-images.ubuntu.com/..." value="' + esc(state.urlValue) + '" oninput="WZ.setField(\'urlValue\', this.value)" />' +
+            '<input type="text" class="ctrl mono" placeholder="Approved SHA-256 (required)" value="' + esc(state.urlSha256) + '" oninput="WZ.setField(\'urlSha256\', this.value)" />';
+        } else if (state.sourceMode === "previous") {
+          if (BOOT.previous_outputs.length === 0) {
+            fields = '<p style="margin:0;font-size:12px;color:#64748b;">No validated Linux builds available in outputs/ yet.</p>';
+          } else {
+            fields = '<select class="ctrl" onchange="WZ.setField(\'previousPath\', this.value)">' +
+              BOOT.previous_outputs.map(function (o) {
+                return '<option value="' + esc(o.rel_path) + '" ' + (state.previousPath === o.rel_path ? "selected" : "") + '>' + esc(o.name) + ' v' + esc(o.version) + ' (' + esc(o.os_label) + ')</option>';
+              }).join("") + '</select>';
+          }
+        } else {
+          fields = '<input type="text" class="ctrl mono" placeholder="inputs/images/' + state.family + '/..." value="' + esc(state.localPath) + '" oninput="WZ.setField(\'localPath\', this.value)" />' +
+            '<input type="text" class="ctrl mono" placeholder="SHA-256 (optional — auto-calculated for local ISO)" value="' + esc(state.localSha256) + '" oninput="WZ.setField(\'localSha256\', this.value)" />';
+        }
+        altBody = '<div class="alt-panel stack-3">' + tabs + fields + '</div>';
+      }
+
+      return '<div class="stack-6">' +
+        '<div class="row-between">' +
+          '<div class="segmented segmented-dark">' +
+            '<button type="button" class="seg-btn ' + (state.family === "linux" ? "active" : "") + '" onclick="WZ.setFamily(\'linux\')">Linux</button>' +
+            '<button type="button" class="seg-btn ' + (state.family === "windows" ? "active" : "") + '" onclick="WZ.setFamily(\'windows\')">Windows Server</button>' +
+          '</div>' +
+          '<span class="tabular" style="font-size:12px;color:#94a3b8;">' + installedCount + ' installed</span>' +
+        '</div>' +
+        '<div class="os-grid">' + cards + '</div>' +
+        '<div class="row-between divider-top">' +
+          '<span style="font-size:12px;font-weight:500;color:#cbd5e1;">Output format</span>' +
+          '<div class="segmented segmented-dark">' +
+            ["qcow2", "raw", "vmdk", "vdi", "img"].map(function (fmt) {
+              return '<button type="button" class="seg-btn mono ' + (state.format === fmt ? "active" : "") + '" style="text-transform:uppercase;" onclick="WZ.setFormat(\'' + fmt + '\')">' + fmt + '</button>';
+            }).join("") +
+          '</div>' +
+        '</div>' +
+        '<div>' +
+          '<button type="button" class="disclosure-btn" onclick="WZ.toggleAlt()">' + (state.showAltSources ? "▾" : "▸") + ' Or use a local file, HTTPS URL, or previous build</button>' +
+          altBody +
+        '</div>' +
+      '</div>';
+    }
+
+    function renderStep2() {
+      if (state.family === "windows") {
+        var ready = Boolean(state.winVirtio && state.winCloudbase);
+        var banner = ready
+          ? '<div class="alert alert-ok row-between"><span>✓ VirtIO drivers &amp; Cloudbase-Init detected on this host.</span><button type="button" class="btn-link" onclick="WZ.toggleWinAdv()">' + (state.showWinAdv ? "Hide options" : "Customize paths & options") + '</button></div>'
+          : '<div class="alert alert-warn row-between"><span>VirtIO ISO or Cloudbase-Init MSI not found in inputs/images/windows/.</span><button type="button" class="btn-link" onclick="WZ.toggleWinAdv()">Configure paths</button></div>';
+
+        var winAdv = state.showWinAdv
+          ? '<div class="grid-2 divider-top">' +
+              '<div><label class="field-label">VirtIO ISO Path</label><input type="text" class="ctrl mono" value="' + esc(state.winVirtio) + '" placeholder="inputs/images/windows/virtio-win.iso" oninput="WZ.setField(\'winVirtio\', this.value)" /></div>' +
+              '<div><label class="field-label">Cloudbase-Init MSI</label><input type="text" class="ctrl mono" value="' + esc(state.winCloudbase) + '" placeholder="inputs/images/windows/cloudbase-init.msi" oninput="WZ.setField(\'winCloudbase\', this.value)" /></div>' +
+              '<div><label class="field-label">WIM Index</label><input type="number" min="1" max="64" class="ctrl mono" value="' + esc(state.winIndex) + '" oninput="WZ.setField(\'winIndex\', Number(this.value))" /></div>' +
+              '<div><label class="field-label">Disk Bus</label><select class="ctrl" onchange="WZ.setField(\'winDiskBus\', this.value)">' +
+                '<option value="virtio" ' + (state.winDiskBus === "virtio" ? "selected" : "") + '>virtio</option>' +
+                '<option value="virtio-scsi" ' + (state.winDiskBus === "virtio-scsi" ? "selected" : "") + '>virtio-scsi</option>' +
+              '</select></div>' +
+              '<div class="col-span-2"><label class="field-label">KMS Host (licensed editions only)</label><input type="text" class="ctrl mono" ' + (state.winEdition.endsWith("Eval") ? "disabled" : "") + ' value="' + esc(state.winKms) + '" placeholder="kms.example.local:1688" oninput="WZ.setField(\'winKms\', this.value)" /></div>' +
+            '</div>'
+          : "";
+
+        return '<div class="stack-6">' +
+          '<div class="grid-2">' +
+            '<div><label class="field-label">Windows Edition</label><select class="ctrl" onchange="WZ.setWinEdition(this.value)">' +
+              ["ServerStandardEval", "ServerDatacenterEval", "ServerStandard", "ServerDatacenter"].map(function (ed) {
+                return '<option value="' + ed + '" ' + (state.winEdition === ed ? "selected" : "") + '>' + ed + '</option>';
+              }).join("") +
+            '</select></div>' +
+            '<div><label class="field-label">Firmware</label><select class="ctrl" onchange="WZ.setWinFirmware(this.value)">' +
+              '<option value="bios" ' + (state.winFirmware === "bios" ? "selected" : "") + '>BIOS (Default)</option>' +
+              '<option value="uefi" ' + (state.winFirmware === "uefi" ? "selected" : "") + '>UEFI (GPT)</option>' +
+            '</select></div>' +
+          '</div>' +
+          '<label class="toggle-label"><input type="checkbox" class="toggle-input" ' + (state.winSecureBoot ? "checked" : "") + ' ' + (state.winFirmware !== "uefi" ? "disabled" : "") + ' onchange="WZ.setToggle(\'winSecureBoot\', this.checked)" /><span class="toggle-track"><span class="toggle-knob"></span></span><span>Enable Secure Boot (requires UEFI)</span></label>' +
+          banner + winAdv +
+        '</div>';
+      }
+
+      var presets = mergedPresets();
+      var compat = BOOT.components.filter(function (c) { return c.adapters.indexOf(state.adapter) >= 0; });
+      var q = state.swSearch.trim().toLowerCase();
+      var matches = q ? compat.filter(function (c) {
+        return c.id.indexOf(q) >= 0 || c.title.toLowerCase().indexOf(q) >= 0 || (c.desc || "").toLowerCase().indexOf(q) >= 0;
+      }).slice(0, 8) : [];
+      var popular = compat.filter(function (c) { return POPULAR_IDS.indexOf(c.id) >= 0 && state.components.indexOf(c.id) < 0; });
+
+      var searchResults = q
+        ? '<div class="sw-dropdown">' + (matches.length ? matches.map(function (c) {
+            var has = state.components.indexOf(c.id) >= 0;
+            return '<button type="button" class="sw-item" onclick="WZ.toggleComp(\'' + c.id + '\')">' +
+              '<div><div style="font-size:12px;font-weight:500;color:#f8fafc;">' + esc(c.title) + '</div><div style="font-size:12px;color:#64748b;">' + esc(c.desc) + '</div></div>' +
+              '<span style="font-size:12px;font-weight:500;color:' + (has ? "#34d399" : "#60a5fa") + ';">' + (has ? "Added ✓" : "+ Add") + '</span></button>';
+          }).join("") : '<div style="padding:12px 14px;font-size:12px;color:#64748b;">No matching components.</div>') + '</div>'
+        : (popular.length ? '<div class="row-gap"><span style="font-size:12px;color:#64748b;">Popular:</span>' + popular.map(function (c) {
+            return '<button type="button" class="chip" onclick="WZ.toggleComp(\'' + c.id + '\')">+ ' + esc(c.title) + '</button>';
+          }).join("") + '</div>' : "");
+
+      var selectedChips = state.components.length
+        ? '<div class="row-gap">' + state.components.map(function (id) {
+            var c = BOOT.components.find(function (x) { return x.id === id; });
+            return '<span class="chip chip-selected">' + esc(c ? c.title : id) + '<button type="button" class="chip-remove" onclick="WZ.toggleComp(\'' + id + '\')" aria-label="Remove">×</button></span>';
+          }).join("") + '</div>'
+        : '<div style="font-size:12px;color:#64748b;">Base system only — no optional software added.</div>';
+
+      var advSw = state.showAdvSw
+        ? '<div class="stack-4" style="margin-top:16px;">' +
+            '<div><label class="field-label">Extra APT/DNF packages (comma or space separated)</label><input type="text" class="ctrl mono" value="' + esc(state.extraPackages) + '" placeholder="e.g. chrony, jq, htop" oninput="WZ.setField(\'extraPackages\', this.value)" /></div>' +
+            '<div class="row-between">' +
+              '<div class="segmented segmented-dark">' +
+                [["auto", "Auto"], ["online", "Online"], ["offline", "Offline"]].map(function (m) {
+                  return '<button type="button" class="seg-btn ' + (state.packageMode === m[0] ? "active" : "") + '" onclick="WZ.setPkgMode(\'' + m[0] + '\')">' + m[1] + '</button>';
+                }).join("") +
+              '</div>' +
+              '<label class="toggle-label"><input type="checkbox" class="toggle-input" ' + (state.updateOs ? "checked" : "") + ' ' + (state.packageMode === "offline" ? "disabled" : "") + ' onchange="WZ.setToggle(\'updateOs\', this.checked)" /><span class="toggle-track"><span class="toggle-knob"></span></span><span>Update OS packages</span></label>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;"><input type="text" class="ctrl" style="flex:1;" value="' + esc(state.newPresetName) + '" placeholder="Save current selection as preset..." oninput="WZ.setField(\'newPresetName\', this.value)" /><button type="button" class="btn btn-secondary btn-sm" onclick="WZ.savePreset()">Save</button></div>' +
+          '</div>'
+        : "";
+
+      return '<div class="stack-6">' +
+        '<div class="stack-2"><span class="field-label" style="margin:0;">Quick preset</span><div class="row-gap">' +
+          Object.keys(presets).map(function (p) {
+            return '<button type="button" class="preset-btn ' + (state.activePreset === p ? "active" : "") + '" onclick="WZ.applyPreset(' + esc(JSON.stringify(p)) + ')">' + esc(p) + '</button>';
+          }).join("") +
+        '</div></div>' +
+        '<div class="stack-3"><label class="field-label" style="margin:0;" for="sw-search">Add software</label>' +
+          '<input id="sw-search" type="text" class="ctrl" value="' + esc(state.swSearch) + '" placeholder="Search packages & tools (e.g. docker, nginx, postgresql)..." oninput="WZ.searchSw(this.value)" />' +
+          searchResults +
+        '</div>' +
+        '<div class="stack-2">' +
+          '<div class="row-between"><span class="field-label" style="margin:0;">Selected (' + state.components.length + ')</span>' +
+            (state.components.length ? '<button type="button" class="btn-link" style="color:#64748b;" onclick="WZ.clearComps()">Clear all</button>' : "") +
+          '</div>' + selectedChips +
+          '<p style="margin:4px 0 0;font-size:12px;color:#64748b;">Always included: <span class="mono">cloud-init</span>, <span class="mono">qemu-guest-agent</span></p>' +
+        '</div>' +
+        '<div class="divider-top">' +
+          '<button type="button" class="disclosure-btn" onclick="WZ.toggleAdvSw()">' + (state.showAdvSw ? "▾" : "▸") + ' Advanced software options</button>' +
+          advSw +
+        '</div>' +
+      '</div>';
+    }
+
+    function renderStep3() {
+      var img = currentBase();
+      var mins = minResources();
+      var baseLabel = (state.sourceMode === "catalog" || state.sourceMode === "discovered") && img ? img.title : state.sourceMode;
+      var configLabel = state.family === "windows"
+        ? state.winEdition + " · " + state.winFirmware.toUpperCase() + (state.winSecureBoot ? " + Secure Boot" : "")
+        : (state.components.length ? state.components.join(", ") : "Base system only");
+
+      var resBlock = state.showResources
+        ? '<div class="grid-3" style="margin-top:12px;">' +
+            '<div><label class="field-label">vCPUs</label><input type="number" min="1" max="64" class="ctrl mono" value="' + state.cpus + '" oninput="WZ.setNum(\'cpus\', this.value)" /></div>' +
+            '<div><label class="field-label">RAM MiB (≥' + mins.mem + ')</label><input type="number" min="1024" max="131072" step="256" class="ctrl mono" value="' + state.memoryMb + '" oninput="WZ.setNum(\'memoryMb\', this.value)" /></div>' +
+            '<div><label class="field-label">Disk GiB (≥' + mins.disk + ')</label><input type="number" min="4" max="1024" class="ctrl mono" value="' + state.diskSizeGib + '" oninput="WZ.setNum(\'diskSizeGib\', this.value)" /></div>' +
+          '</div>'
+        : "";
+
+      var yamlBlock = state.showYamlPreview
+        ? '<div class="stack-2" style="margin-top:12px;"><div style="display:flex;justify-content:flex-end;"><button type="button" class="btn-link" onclick="WZ.copyPreview()">Copy YAML</button></div><pre class="yaml-box">' + esc(generateYamlPreview()) + '</pre></div>'
+        : "";
+
+      return '<div class="stack-6">' +
+        '<div class="grid-3">' +
+          '<div class="col-span-2"><label class="field-label">Image Name</label><input type="text" class="ctrl mono" value="' + esc(state.name) + '" oninput="WZ.setField(\'name\', this.value)" /></div>' +
+          '<div><label class="field-label">Version</label><input type="text" class="ctrl mono" value="' + esc(state.version) + '" oninput="WZ.setField(\'version\', this.value)" /></div>' +
+        '</div>' +
+        '<dl class="kv-list" style="border-top:1px solid #1f2937;border-bottom:1px solid #1f2937;">' +
+          '<div><dt>Base OS</dt><dd>' + esc(baseLabel) + '</dd></div>' +
+          '<div><dt>Configuration</dt><dd>' + esc(configLabel) + '</dd></div>' +
+          '<div><dt>Output</dt><dd class="mono">' + esc(state.format.toUpperCase()) + ' · ' + esc(state.arch) + '</dd></div>' +
+          '<div><dt>Build VM</dt><dd class="tabular" style="color:#cbd5e1;">' + state.cpus + ' vCPU · ' + state.memoryMb + ' MiB RAM · ' + state.diskSizeGib + ' GiB disk</dd></div>' +
+          '<div><dt>Validation</dt><dd style="color:#34d399;">2 fresh boot checks (automatic)</dd></div>' +
+        '</dl>' +
+        '<div class="stack-3">' +
+          '<div><button type="button" class="disclosure-btn" onclick="WZ.toggleRes()">' + (state.showResources ? "▾" : "▸") + ' Change build VM resources</button>' + resBlock + '</div>' +
+          '<div><button type="button" class="disclosure-btn" onclick="WZ.toggleYamlPreview()">' + (state.showYamlPreview ? "▾" : "▸") + ' View generated Recipe YAML</button>' + yamlBlock + '</div>' +
+        '</div>' +
+        renderFeedback() +
+      '</div>';
+    }
+
+    function renderFeedback() {
+      if (state.errors.length) {
+        return '<div class="alert alert-error">' + state.errors.map(function (e) { return '<div>• ' + esc(e) + '</div>'; }).join("") + '</div>';
+      }
+      if (state.dryRunOk) {
+        return '<div class="alert alert-ok">✓ Dry-run passed — configuration is valid and ready to build.</div>';
+      }
+      return "";
+    }
+
+    window.WZ = {
+      toggleYaml: function () {
+        if (!state.yamlMode) state.yamlText = generateYamlPreview();
+        state.yamlMode = !state.yamlMode;
+        state.errors = [];
+        state.dryRunOk = false;
+        render();
+      },
+      setYaml: function (v) { state.yamlText = v; state.errors = []; state.dryRunOk = false; },
+      setStep: function (n) { state.step = n; state.errors = []; state.dryRunOk = false; render(); },
+      setFamily: function (fam) {
+        state.family = fam;
+        state.showAltSources = false;
+        var img = pickInitialImage(fam);
+        if (img) {
+          this.pickBase(img.id);
+        } else {
+          state.selectedImageId = "";
+          state.adapter = fam === "windows" ? "windows-server-2022" : "ubuntu-autoinstall";
+          state.sourceMode = "local";
+          state.showAltSources = true;
+          render();
+        }
+      },
+      pickBase: function (id) {
+        var img = BOOT.base_images.find(function (i) { return i.id === id; });
+        if (!img) return;
+        state.selectedImageId = id;
+        state.sourceMode = img.discovered_local ? "discovered" : "catalog";
+        state.showAltSources = false;
+        state.adapter = img.adapter;
+        state.arch = img.arch;
+        state.name = defaultName(img);
+        if (img.family === "windows") {
+          state.memoryMb = Math.max(state.memoryMb, 4096);
+          state.diskSizeGib = Math.max(state.diskSizeGib, 32);
+        } else if (img.kind === "iso") {
+          state.memoryMb = Math.max(state.memoryMb, 3072);
+          state.diskSizeGib = Math.max(state.diskSizeGib, 14);
+        } else {
+          state.memoryMb = 1536;
+          state.diskSizeGib = img.adapter === "rhel-kickstart" ? 20 : 8;
+        }
+        state.components = state.components.filter(function (cid) {
+          var c = BOOT.components.find(function (x) { return x.id === cid; });
+          return c && c.adapters.indexOf(img.adapter) >= 0;
+        });
+        state.errors = [];
+        state.dryRunOk = false;
+        render();
+      },
+      setFormat: function (f) { state.format = f; render(); },
+      toggleAlt: function () {
+        state.showAltSources = !state.showAltSources;
+        if (state.showAltSources && (state.sourceMode === "catalog" || state.sourceMode === "discovered")) {
+          state.sourceMode = "local";
+        } else if (!state.showAltSources) {
+          var img = currentBase();
+          state.sourceMode = img && img.discovered_local ? "discovered" : "catalog";
+        }
+        render();
+      },
+      closeAlt: function () {
+        state.showAltSources = false;
+        var img = currentBase();
+        state.sourceMode = img && img.discovered_local ? "discovered" : "catalog";
+        render();
+      },
+      setAltMode: function (m) { state.sourceMode = m; render(); },
+      setField: function (k, v) { state[k] = v; state.dryRunOk = false; },
+      setNum: function (k, v) { state[k] = Number(v); state.dryRunOk = false; },
+      setToggle: function (k, v) { state[k] = v; state.dryRunOk = false; render(); },
+      setWinEdition: function (v) { state.winEdition = v; if (v.endsWith("Eval")) state.winKms = ""; render(); },
+      setWinFirmware: function (v) { state.winFirmware = v; if (v !== "uefi") state.winSecureBoot = false; render(); },
+      toggleWinAdv: function () { state.showWinAdv = !state.showWinAdv; render(); },
+      toggleAdvSw: function () { state.showAdvSw = !state.showAdvSw; render(); },
+      toggleRes: function () { state.showResources = !state.showResources; render(); },
+      toggleYamlPreview: function () { state.showYamlPreview = !state.showYamlPreview; render(); },
+      setPkgMode: function (m) { state.packageMode = m; if (m === "offline") state.updateOs = false; render(); },
+      applyPreset: function (name) {
+        var p = mergedPresets()[name];
+        if (!p) return;
+        state.components = (p.components || []).filter(function (cid) {
+          var c = BOOT.components.find(function (x) { return x.id === cid; });
+          return c && c.adapters.indexOf(state.adapter) >= 0;
+        });
+        if (p.packages != null) state.extraPackages = p.packages;
+        state.activePreset = name;
+        render();
+      },
+      searchSw: function (val) {
+        state.swSearch = val;
+        var el = document.getElementById("sw-search");
+        var pos = el ? el.selectionStart : val.length;
+        render();
+        var next = document.getElementById("sw-search");
+        if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+      },
+      toggleComp: function (id) {
+        var idx = state.components.indexOf(id);
+        if (idx >= 0) state.components.splice(idx, 1);
+        else state.components.push(id);
+        state.activePreset = "";
+        render();
+      },
+      clearComps: function () { state.components = []; state.activePreset = "Base only"; render(); },
+      copyPreview: function () { IF.copyText(generateYamlPreview(), "YAML copied"); },
+      savePreset: function () {
+        var name = state.newPresetName.trim();
+        if (!name) return IF.toast("Enter a preset name first", "error");
+        fetch("/api/presets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            adapter: state.adapter,
+            name: name,
+            components: state.components,
+            packages: state.extraPackages,
+            package_mode: state.packageMode,
+            update_os: state.updateOs,
+          }),
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (!res.ok) return IF.toast((res.data && res.data.error) || "Failed to save preset", "error");
+            BOOT.presets[state.adapter] = BOOT.presets[state.adapter] || {};
+            BOOT.presets[state.adapter][res.data.name] = res.data.preset;
+            state.activePreset = res.data.name;
+            state.newPresetName = "";
+            IF.toast("Saved preset " + res.data.name, "success");
+            render();
+          })
+          .catch(function () { IF.toast("Network error saving preset", "error"); });
+      },
+      dryRun: function () {
+        state.errors = [];
+        state.dryRunOk = false;
+        fetch("/api/plan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildPayload()),
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (res.ok && res.data.ok) {
+              state.dryRunOk = true;
+              IF.toast("Dry-run passed", "success");
+            } else {
+              state.errors = (res.data && res.data.errors) || ["Validation failed."];
+            }
+            render();
+          })
+          .catch(function () { state.errors = ["Network error during dry-run."]; render(); });
+      },
+      submitBuild: function () {
+        state.submitting = true;
+        state.errors = [];
+        state.dryRunOk = false;
+        render();
+        fetch("/api/builds", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(buildPayload()),
+        })
+          .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+          .then(function (res) {
+            if (res.ok && res.data.redirect) {
+              window.location.href = res.data.redirect;
+            } else {
+              state.submitting = false;
+              state.errors = (res.data && res.data.errors) || ["Could not start build."];
+              render();
+            }
+          })
+          .catch(function () {
+            state.submitting = false;
+            state.errors = ["Network error starting build."];
+            render();
+          });
+      },
+    };
+
+    render();
+  })();
+</script>
+{% endblock %}

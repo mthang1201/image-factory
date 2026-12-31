@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% block title %}{{ item.name }} — Image Factory{% endblock %}
+
+{% block content %}
+<div class="container-mid stack-6">
+  <a href="/" class="back-link">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+    Back to Images
+  </a>
+
+  <div class="page-header" style="align-items:center;">
+    <div class="stack-2" style="gap:6px;">
+      <div class="row-gap" style="gap:12px;">
+        <h1 class="page-title">{{ item.name }}<span class="row-ver" style="font-size:16px;">v{{ item.version }}</span></h1>
+        {% if item.status == 'building' %}
+          <span class="status-label status-building"><span class="status-dot"></span>Building · Step {{ item.step }}/4</span>
+        {% elif item.status == 'ready' %}
+          <span class="status-label status-ready"><span class="status-dot"></span>Ready</span>
+        {% elif item.status == 'unvalidated' %}
+          <span class="status-label status-unvalidated"><span class="status-dot"></span>Unvalidated</span>
+        {% elif item.status == 'cancelled' %}
+          <span class="status-label status-cancelled"><span class="status-dot"></span>Cancelled</span>
+        {% else %}
+          <span class="status-label status-failed"><span class="status-dot"></span>Failed</span>
+        {% endif %}
+      </div>
+      <p class="page-sub" style="font-size:12px;">
+        {{ item.os_label }} · {{ item.arch }} · {{ item.format|upper }}{% if item.time_label %} · {{ item.time_label }}{% endif %}
+      </p>
+    </div>
+
+    <div class="row-gap">
+      {% if item.status == 'building' %}
+        <button type="button" class="btn btn-danger" onclick='IF.openCancelModal({{ item.id|tojson }}, {{ (item.name ~ " v" ~ item.version)|tojson }})'>Cancel Build</button>
+      {% elif item.status in ('failed', 'cancelled') %}
+        <a href="/create?rebuild={{ item.id }}" class="btn btn-primary">Edit &amp; Retry</a>
+      {% else %}
+        {% if item.filename %}
+          <button type="button" class="btn btn-secondary" onclick='IF.startValidate({{ item.filename|tojson }})'>Re-Validate</button>
+        {% endif %}
+        <a href="/create?rebuild={{ item.id }}" class="btn btn-secondary">Rebuild</a>
+        {% if item.filename %}
+          <a href="/api/outputs/{{ item.filename }}/download" class="btn btn-primary">Download</a>
+        {% endif %}
+      {% endif %}
+    </div>
+  </div>
+
+  {% if item.status in ('building', 'failed', 'cancelled') %}
+    <!-- 4-Step Progress Strip -->
+    <div class="surface card-body stack-4">
+      <div class="step-grid">
+        {% for idx, lbl in [(1, "Preparing"), (2, "Building"), (3, "Validating"), (4, "Ready")] %}
+          {% set done = item.status not in ('failed', 'cancelled') and idx < item.step %}
+          {% set active = item.status == 'building' and idx == item.step %}
+          {% set fail = item.status == 'failed' and idx == item.step %}
+          <div>
+            <div class="step-bar {% if done %}done{% elif active %}active{% elif fail %}fail{% endif %}"></div>
+            <div class="step-lbl {% if done %}done{% elif active %}active{% elif fail %}fail{% endif %}">{{ idx }}. {{ lbl }}</div>
+          </div>
+        {% endfor %}
+      </div>
+      {% if item.error %}
+        <div class="alert alert-error">{{ item.error }}</div>
+      {% endif %}
+    </div>
+
+    <!-- Terminal Log Viewer (SSE live streaming) -->
+    <div class="surface">
+      <div class="terminal-head">
+        <div class="terminal-tabs">
+          <button type="button" class="term-tab active" data-tab="build.log" onclick="switchLogTab('build.log')">build.log</button>
+          <button type="button" class="term-tab" data-tab="installer.log" onclick="switchLogTab('installer.log')">installer.log</button>
+          <button type="button" class="term-tab" data-tab="recipe.yaml" onclick="switchLogTab('recipe.yaml')">recipe.yaml</button>
+        </div>
+        <div class="row-gap" style="font-size:12px;color:#94a3b8;gap:14px;">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="follow-toggle" checked style="accent-color:#3b82f6;" />
+            Follow
+          </label>
+          <button type="button" style="color:#94a3b8;" onclick="IF.copyText(document.getElementById('log-box').innerText, 'Log copied')">Copy</button>
+        </div>
+      </div>
+      <pre id="log-box" class="log-box">{{ item.logs['build.log'] or 'Waiting for build output...' }}</pre>
+    </div>
+  {% else %}
+    <!-- Ready / Unvalidated 3-Tab View -->
+    <div class="surface">
+      <div class="tab-bar">
+        <button type="button" class="tab-btn active" data-dtab="summary" onclick="switchDetailTab('summary')">Summary</button>
+        <button type="button" class="tab-btn" data-dtab="packages" onclick="switchDetailTab('packages')">Packages ({{ item.packages|length }})</button>
+        <button type="button" class="tab-btn" data-dtab="recipe" onclick="switchDetailTab('recipe')">Recipe YAML</button>
+      </div>
+      <div class="card-body">
+        <div id="dtab-summary">
+          <dl class="kv-list">
+            <div><dt>File</dt><dd class="mono">{{ item.filename or item.name }}</dd></div>
+            <div><dt>Format &amp; Size</dt><dd class="tabular">{{ item.format|upper }} · {{ item.size_label or '—' }}{% if item.virtual_gib %} ({{ item.virtual_gib }} GiB virtual){% endif %}</dd></div>
+            <div>
+              <dt>Boot Validation</dt>
+              <dd>
+                {% if item.status == 'ready' %}
+                  <span style="color:#34d399;font-weight:500;">Passed</span>
+                {% else %}
+                  <span style="color:#fbbf24;font-weight:500;">Unvalidated</span>
+                {% endif %}
+              </dd>
+            </div>
+            <div>
+              <dt>SHA-256</dt>
+              <dd>
+                <span class="mono" style="color:#cbd5e1;">{{ item.sha256 or '—' }}</span>
+                {% if item.sha256 %}
+                  <button type="button" class="btn-link" style="margin-left:8px;" onclick='IF.copyText({{ item.sha256|tojson }}, "SHA-256 copied")'>Copy</button>
+                {% endif %}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div id="dtab-packages" class="hidden">
+          {% if item.packages %}
+            <div class="pkg-grid">
+              {% for pkg in item.packages %}
+                <div class="pkg-pill">{{ pkg }}</div>
+              {% endfor %}
+            </div>
+          {% else %}
+            <p style="margin:0;font-size:12px;color:#64748b;">No package inventory recorded.</p>
+          {% endif %}
+        </div>
+
+        <div id="dtab-recipe" class="hidden stack-3">
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn-link" onclick="IF.copyText(document.getElementById('recipe-pre').innerText, 'YAML copied')">Copy YAML</button>
+          </div>
+          <pre id="recipe-pre" class="yaml-box">{{ item.recipe_yaml or '' }}</pre>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var itemId = {{ item.id|tojson }};
+    var itemStatus = {{ item.status|tojson }};
+    var staticLogs = {
+      "build.log": {{ (item.logs['build.log'] or '')|tojson }},
+      "installer.log": {{ (item.logs['installer.log'] or '')|tojson }},
+      "recipe.yaml": {{ (item.recipe_yaml or '')|tojson }},
+    };
+    var currentStream = null;
+    var activeTab = "build.log";
+
+    function openStream(tab) {
+      if (currentStream) { currentStream.close(); currentStream = null; }
+      var box = document.getElementById("log-box");
+      if (!box) return;
+      if (tab === "recipe.yaml") {
+        box.textContent = staticLogs["recipe.yaml"] || "No recipe YAML recorded.";
+        return;
+      }
+      if (itemStatus !== "building") {
+        box.textContent = staticLogs[tab] || "No log lines recorded.";
+        return;
+      }
+      box.textContent = "";
+      var url = "/api/items/" + encodeURIComponent(itemId) + "/logs/stream?tab=" + encodeURIComponent(tab);
+      var es = new EventSource(url);
+      currentStream = es;
+      es.addEventListener("reset", function () {
+        if (activeTab === tab) box.textContent = "";
+      });
+      es.onmessage = function (ev) {
+        try {
+          var line = JSON.parse(ev.data);
+          box.textContent += (box.textContent ? "\n" : "") + line;
+          var follow = document.getElementById("follow-toggle");
+          if (follow && follow.checked) box.scrollTop = box.scrollHeight;
+        } catch (_) {}
+      };
+      es.addEventListener("done", function () {
+        es.close();
+        currentStream = null;
+        if (itemStatus === "building") {
+          setTimeout(function () { window.location.reload(); }, 800);
+        }
+      });
+      es.onerror = function () {
+        // Browser auto-reconnects; keep quiet unless closed cleanly
+      };
+    }
+
+    window.switchLogTab = function (tab) {
+      activeTab = tab;
+      document.querySelectorAll(".term-tab").forEach(function (el) {
+        el.classList.toggle("active", el.getAttribute("data-tab") === tab);
+      });
+      openStream(tab);
+    };
+
+    window.switchDetailTab = function (tab) {
+      document.querySelectorAll("[data-dtab]").forEach(function (el) {
+        el.classList.toggle("active", el.getAttribute("data-dtab") === tab);
+      });
+      ["summary", "packages", "recipe"].forEach(function (id) {
+        var pane = document.getElementById("dtab-" + id);
+        if (pane) pane.classList.toggle("hidden", id !== tab);
+      });
+    };
+
+    if (document.getElementById("log-box") && itemStatus === "building") {
+      openStream("build.log");
+    }
+  })();
+</script>
+{% endblock %}

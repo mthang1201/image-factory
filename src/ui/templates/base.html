@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}Image Factory{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css" />
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="/" class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/>
+            </svg>
+          </span>
+          <span class="brand-text">Image Factory</span>
+        </a>
+        <nav class="topnav" aria-label="Main">
+          <a href="/" class="nav-link {% if active_nav == 'images' %}active{% endif %}">
+            Images
+            {% if building_count > 0 %}
+              <span class="nav-pill">{{ building_count }}</span>
+            {% endif %}
+          </a>
+          <a href="/sources" class="nav-link {% if active_nav == 'sources' %}active{% endif %}">Sources</a>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <div class="host-pill tabular" {% if host.reason %}title="{{ host.reason }}"{% endif %}>
+          <span class="host-dot {% if not host.ready %}dev{% endif %}"></span>
+          <span>{{ host.label }}</span>
+          <span style="color:#334155">·</span>
+          <span>{{ host.free_gib }} GiB free</span>
+        </div>
+        <a href="/create" class="btn btn-primary btn-sm">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          Create Image
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- Cancel Confirmation Modal -->
+  <div id="cancel-modal" class="modal-backdrop hidden" onclick="if (event.target === this) IF.closeCancelModal()">
+    <div class="modal-card">
+      <div class="modal-body stack-2">
+        <h3 style="margin:0;font-size:14px;font-weight:600;">Cancel this build?</h3>
+        <p style="margin:0;font-size:12px;color:#94a3b8;">The running process group will receive <span class="mono">SIGINT</span> and temporary files will be cleaned up.</p>
+        <div id="cancel-target" class="pkg-pill" style="margin-top:4px;"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="IF.closeCancelModal()">Keep Building</button>
+        <button type="button" class="btn btn-danger-solid btn-sm" onclick="IF.confirmCancel()">Cancel Build</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-wrap" aria-live="polite"></div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

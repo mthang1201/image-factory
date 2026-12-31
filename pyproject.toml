@@ -7,14 +7,26 @@ name = "image-factory"
 version = "0.3.0"
 description = "Build and validate VM disk images with Packer and KVM"
 requires-python = ">=3.11"
-dependencies = ["typer==0.16.1", "click==8.2.1", "pydantic==2.11.10", "PyYAML==6.0.3", "questionary==2.1.1", "prompt-toolkit==3.0.53"]
+dependencies = [
+    "typer==0.16.1",
+    "click==8.2.1",
+    "pydantic==2.11.10",
+    "PyYAML==6.0.3",
+    "questionary==2.1.1",
+    "prompt-toolkit==3.0.53",
+    "fastapi==0.170.8",
+    "uvicorn==0.58.0",
+    "jinja2==3.1.6",
+    "python-multipart==0.0.37",
+]
 
 [project.scripts]
 image-factory = "cli.main:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["cli", "cli.*"]
+include = ["cli", "cli.*", "ui", "ui.*"]
 
 [tool.setuptools.package-data]
 cli = ["guest-check.sh"]
+ui = ["templates/*.html", "templates/partials/*.html", "static/*", "static/vendor/*"]

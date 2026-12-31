@@ -378,5 +378,17 @@ def validate(output: Path):
             ))
 
 
+@app.command()
+@command
+def ui(
+    host: Annotated[str, typer.Option(help="Bind host address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Bind TCP port.")] = 8080,
+):
+    """Launch the local Image Factory web interface."""
+    from ui.app import run_server
+
+    run_server(root(), host=host, port=port)
+
+
 if __name__ == "__main__":
     app()

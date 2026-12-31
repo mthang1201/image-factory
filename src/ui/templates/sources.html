@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block title %}Sources — Image Factory{% endblock %}
+
+{% block content %}
+<div class="container-wide stack-6">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Sources</h1>
+      <p class="page-sub">Base OS images are saved directly to <span class="mono">inputs/images/linux/</span> and <span class="mono">inputs/images/windows/</span>.</p>
+    </div>
+    <div class="segmented">
+      <a href="/sources?tab=base" class="seg-btn {% if tab == 'base' %}active{% endif %}">Base Images</a>
+      <a href="/sources?tab=local" class="seg-btn {% if tab == 'local' %}active{% endif %}">Local Files</a>
+    </div>
+  </div>
+
+  {% if tab == 'base' %}
+    <div class="surface">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>OS</th>
+              <th>Type</th>
+              <th>Size</th>
+              <th class="text-right">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for img in base_images %}
+              {% set dl = downloads.get(img.id) %}
+              <tr data-source-id="{{ img.id }}">
+                <td>
+                  <div class="row-title" style="font-size:13px;">{{ img.title }}</div>
+                </td>
+                <td style="font-size:12px;color:#94a3b8;">{{ img.subtitle }}</td>
+                <td class="tabular" style="font-size:12px;color:#cbd5e1;white-space:nowrap;">{{ img.size_label }}</td>
+                <td class="text-right" style="white-space:nowrap;" data-dl-cell="{{ img.id }}">
+                  {% if img.installed %}
+                    <span class="installed-ok" style="font-size:12px;">Installed ✓</span>
+                  {% elif dl and dl.status == 'running' %}
+                    <span style="font-size:12px;color:#93c5fd;" class="tabular">{{ dl.progress_pct }}%</span>
+                  {% else %}
+                    <button type="button" class="btn btn-secondary btn-sm" style="color:#93c5fd;" onclick='startSrcDownload({{ img.id|tojson }})'>Download</button>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {% else %}
+    <div class="surface">
+      {% if not local_files %}
+        <div class="empty-state">
+          <p>No local image files or guest packages found yet in <span class="mono">inputs/images/</span> or <span class="mono">inputs/packages/guest/</span>.</p>
+        </div>
+      {% else %}
+        <div class="local-list">
+          {% for f in local_files %}
+            <div>
+              <div style="min-width:0;">
+                <div class="mono" style="font-size:12px;color:#f8fafc;word-break:break-all;">{{ f.path }}</div>
+                <div style="font-size:12px;color:#64748b;margin-top:2px;">{{ f.group }} · {{ f.format }}</div>
+              </div>
+              <div class="row-gap">
+                <span class="tabular" style="font-size:12px;color:#94a3b8;">{{ f.size }}</span>
+                <button type="button" class="btn-link" onclick='IF.copyText({{ f.path|tojson }}, "Path copied")'>Copy Path</button>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if tab == 'base' %}
+<script>
+  (function () {
+    var pollTimer = null;
+
+    function updateCells(data) {
+      var downloads = data.downloads || {};
+      var installed = data.installed || {};
+      var anyRunning = false;
+      Object.keys(downloads).forEach(function (id) {
+        var cell = document.querySelector('[data-dl-cell="' + id + '"]');
+        var dl = downloads[id];
+        if (!cell) return;
+        if (dl.status === "running") {
+          anyRunning = true;
+          cell.innerHTML = '<span style="font-size:12px;color:#93c5fd;" class="tabular">' + dl.progress_pct + '% · ' + IF.esc(dl.message) + '</span>';
+        } else if (dl.status === "failed") {
+          cell.innerHTML = '<span style="font-size:12px;color:#fb7185;margin-right:8px;" title="' + IF.esc(dl.error || dl.message) + '">Failed</span>' +
+            '<button type="button" class="btn btn-secondary btn-sm" style="color:#93c5fd;" onclick=\'startSrcDownload(' + JSON.stringify(id) + ')\'>Retry</button>';
+        }
+      });
+      Object.keys(installed).forEach(function (id) {
+        if (!installed[id]) return;
+        var cell = document.querySelector('[data-dl-cell="' + id + '"]');
+        if (cell) cell.innerHTML = '<span class="installed-ok" style="font-size:12px;">Installed ✓</span>';
+      });
+      if (!anyRunning && pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function ensurePoll() {
+      if (pollTimer) return;
+      pollTimer = setInterval(function () {
+        fetch("/api/sources/downloads")
+          .then(function (r) { return r.json(); })
+          .then(updateCells)
+          .catch(function () {});
+      }, 1500);
+    }
+
+    window.startSrcDownload = function (id) {
+      fetch("/api/sources/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: id }),
+      })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
+        .then(function (res) {
+          if (!res.ok) {
+            IF.toast((res.data && res.data.error) || "Download failed to start", "error");
+            return;
+          }
+          var cell = document.querySelector('[data-dl-cell="' + id + '"]');
+          if (cell) cell.innerHTML = '<span style="font-size:12px;color:#93c5fd;" class="tabular">Starting...</span>';
+          ensurePoll();
+        })
+        .catch(function () { IF.toast("Network error starting download", "error"); });
+    };
+
+    {% for id, dl in downloads.items() %}
+      {% if dl.status == 'running' %}
+        ensurePoll();
+      {% endif %}
+    {% endfor %}
+  })();
+</script>
+{% endif %}
+{% endblock %}
