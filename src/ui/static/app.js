@@ -91,6 +91,44 @@ window.IF = (function () {
       .catch(function () { toast("Network error while starting validation", "error"); });
   }
 
+  var filterTimer = null;
+
+  function triggerDashboardRefresh() {
+    var form = document.getElementById("filter-form");
+    if (form && window.htmx) {
+      window.htmx.trigger(form, "change");
+    }
+  }
+
+  function toggleHistory() {
+    var input = document.getElementById("filter-history");
+    if (!input) return;
+    input.value = input.value === "1" ? "0" : "1";
+    var statusInput = document.getElementById("filter-status");
+    if (statusInput && statusInput.value === "failed" && input.value === "0") {
+      statusInput.value = "all";
+    }
+    triggerDashboardRefresh();
+  }
+
+  function onReadyFilterInput(val) {
+    var qInput = document.getElementById("filter-q");
+    if (!qInput) return;
+    qInput.value = val || "";
+    if (filterTimer) clearTimeout(filterTimer);
+    filterTimer = setTimeout(function () {
+      triggerDashboardRefresh();
+    }, 200);
+  }
+
+  function clearReadyFilter() {
+    var searchBox = document.getElementById("images-search");
+    var qInput = document.getElementById("filter-q");
+    if (searchBox) searchBox.value = "";
+    if (qInput) qInput.value = "";
+    triggerDashboardRefresh();
+  }
+
   return {
     esc: esc,
     toast: toast,
@@ -99,5 +137,8 @@ window.IF = (function () {
     closeCancelModal: closeCancelModal,
     confirmCancel: confirmCancel,
     startValidate: startValidate,
+    toggleHistory: toggleHistory,
+    onReadyFilterInput: onReadyFilterInput,
+    clearReadyFilter: clearReadyFilter,
   };
 })();

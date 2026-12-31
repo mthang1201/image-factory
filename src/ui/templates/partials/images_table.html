@@ -1,69 +1,231 @@
-<div class="surface">
-  {% if not filtered_images %}
-    <div class="empty-state">
-      {% if images %}
-        <p>No images match the current filter.</p>
-      {% else %}
-        <p>No images built yet. Create your first Linux or Windows VM image to get started.</p>
-        <a href="/create" class="btn btn-primary">Create Image</a>
-      {% endif %}
+{% if is_htmx %}
+  <span id="nav-building-badge" hx-swap-oob="true">{% if building_count > 0 %}<span class="nav-pill">{{ building_count }}</span>{% endif %}</span>
+{% endif %}
+
+{% if building_count > 0 %}
+  <div class="hidden"
+       hx-get="/partials/images-table"
+       hx-target="#images-table-wrap"
+       hx-include="#filter-form"
+       hx-trigger="every 4s"></div>
+{% endif %}
+
+<div class="prop-c-grid">
+  <!-- Center / Left Main Column: Active Builds + Collapsible Failed & Cancelled -->
+  <section class="stack-4 prop-c-col">
+    <div class="prop-c-head">
+      <div>
+        <div class="row-gap" style="gap:10px;">
+          <h1 class="page-title">Active Builds</h1>
+          {% if active_builds %}
+            <span class="nav-pill tabular">{{ active_builds|length }}</span>
+          {% endif %}
+        </div>
+        <p class="page-sub">Live progress of currently running VM builds.</p>
+      </div>
+
+      <button type="button"
+              class="history-toggle-btn {% if show_history %}active{% endif %}"
+              onclick="IF.toggleHistory()">
+        <span>{{ 'Hide' if show_history else 'Show' }} Failed &amp; Cancelled ({{ history_count }})</span>
+        {% if failed_count > 0 %}
+          <span class="history-err-dot" title="{{ failed_count }} failed build{{ 's' if failed_count != 1 else '' }}"></span>
+        {% endif %}
+      </button>
     </div>
-  {% else %}
-    <div class="table-wrap">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>Image</th>
-            <th>Status</th>
-            <th>Output</th>
-            <th class="text-right">Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for img in filtered_images %}
-            <tr class="clickable" onclick="window.location.href='/images/{{ img.id }}'">
-              <td>
-                <div class="row-title">{{ img.name }}<span class="row-ver">v{{ img.version }}</span></div>
-                <div class="row-sub">{{ img.os_label }} · {{ img.arch }}</div>
-              </td>
-              <td>
-                {% if img.status == 'building' %}
-                  <div class="status-label status-building">
-                    <span class="status-dot"></span>Building · Step {{ img.step }}/4
+
+    {% if active_builds %}
+      <div class="stack-4">
+        {% for b in active_builds %}
+          <article class="active-build-card">
+            <div class="active-card-top">
+              <div class="prop-c-col">
+                <div class="row-gap" style="gap:8px;">
+                  <span class="status-dot active-pulse-dot"></span>
+                  <a href="/images/{{ b.id }}" class="active-card-title">{{ b.name }}</a>
+                  <span class="row-ver" style="margin-left:0;">v{{ b.version }}</span>
+                  <span class="step-pill tabular">Step {{ b.step }}/4</span>
+                </div>
+                <div class="active-card-meta tabular">
+                  {{ b.os_label }} · {{ b.arch }} · <span class="mono">{{ b.format|upper }}</span>
+                  {% if b.virtual_gib %} · {{ b.virtual_gib }} GiB target{% endif %}
+                  {% if b.elapsed_label %} · Elapsed {{ b.elapsed_label }}{% endif %}
+                </div>
+              </div>
+              <div class="row-gap" style="flex-shrink:0;">
+                <a href="/images/{{ b.id }}" class="btn btn-secondary btn-sm">View Logs</a>
+                <button type="button"
+                        class="btn btn-ghost btn-sm btn-bordered"
+                        data-item-id="{{ b.id }}"
+                        data-item-label="{{ b.name }} v{{ b.version }}"
+                        onclick="IF.openCancelModal(this.dataset.itemId, this.dataset.itemLabel)">
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <div class="active-progress-block">
+              <div class="active-progress-head">
+                <span>{{ b.step_label or 'Running VM build pipeline' }}</span>
+                <span class="mono tabular" style="color:var(--text-secondary);">{{ b.progress_pct or ([15, b.step * 25]|max) }}%</span>
+              </div>
+              <div class="active-progress-track">
+                <span style="width: {{ b.progress_pct or ([15, b.step * 25]|max) }}%"></span>
+              </div>
+            </div>
+
+            <div class="active-stepper-grid">
+              {% for idx, lbl in [(1, "Prepare"), (2, "Build & Provision"), (3, "Validate Boot"), (4, "Publish")] %}
+                {% set done = idx < b.step %}
+                {% set curr = idx == b.step %}
+                <div class="active-step-tile {% if curr %}current{% elif done %}done{% endif %}">
+                  <div class="active-step-state">
+                    {% if done %}✓{% elif curr %}●{% else %}○{% endif %} Step {{ idx }}
                   </div>
-                  <div class="progress-mini"><span style="width: {{ [15, img.step * 25]|max }}%"></span></div>
-                {% elif img.status == 'ready' %}
-                  <span class="status-label status-ready"><span class="status-dot"></span>Ready</span>
-                {% elif img.status == 'unvalidated' %}
-                  <span class="status-label status-unvalidated"><span class="status-dot"></span>Unvalidated</span>
-                {% elif img.status == 'cancelled' %}
-                  <span class="status-label status-cancelled"><span class="status-dot"></span>Cancelled</span>
+                  <div class="active-step-name">{{ lbl }}</div>
+                </div>
+              {% endfor %}
+            </div>
+
+            <div class="live-tail-box">
+              <div class="live-tail-head">
+                <span>Live log tail</span>
+                <a href="/images/{{ b.id }}" class="btn-link">Open stream →</a>
+              </div>
+              <div class="live-tail-lines mono">
+                {% if b.log_tail %}
+                  {% for line in b.log_tail %}
+                    <div class="live-tail-line {% if loop.last %}latest{% endif %}">{{ line }}</div>
+                  {% endfor %}
                 {% else %}
-                  <span class="status-label status-failed"><span class="status-dot"></span>Failed</span>
+                  <div class="live-tail-line muted">Waiting for build output...</div>
                 {% endif %}
-              </td>
-              <td class="tabular" style="font-size:12px;color:#cbd5e1;white-space:nowrap;">
-                <span class="mono" style="text-transform:uppercase;">{{ img.format }}</span>
-                <span style="color:#475569;margin:0 4px;">·</span>
-                {% if img.size_label %}
-                  {{ img.size_label }}
-                {% elif img.virtual_gib %}
-                  {{ img.virtual_gib }} GiB target
-                {% else %}
-                  —
-                {% endif %}
-              </td>
-              <td class="text-right" style="white-space:nowrap;" onclick="event.stopPropagation()">
-                {% if img.status in ('ready', 'unvalidated') and img.filename %}
+              </div>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="idle-builds-card">
+        <div class="idle-builds-title">No active builds running</div>
+        <p class="idle-builds-sub">
+          Worker is idle ({{ host.label }} · {{ host.free_gib }} GiB free). Start a new VM image build or download a ready image from the list on the right.
+        </p>
+        <div style="margin-top:4px;">
+          <a href="/create" class="btn btn-primary">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            Create Image
+          </a>
+        </div>
+      </div>
+    {% endif %}
+
+    {% if show_history %}
+      <div class="surface">
+        <div class="history-panel-head">
+          <span>Failed &amp; Cancelled Builds ({{ history_count }})</span>
+        </div>
+        {% if history_images %}
+          <div class="history-list">
+            {% for img in history_images %}
+              <div class="history-row" data-href="/images/{{ img.id }}" onclick="window.location.href=this.dataset.href">
+                <div class="prop-c-col">
+                  <div class="row-gap" style="gap:8px;">
+                    <span class="status-dot {% if img.status == 'failed' %}dot-failed{% else %}dot-cancelled{% endif %}"></span>
+                    <span class="history-name">{{ img.name }}</span>
+                    <span class="row-ver" style="margin-left:0;">v{{ img.version }}</span>
+                    {% if img.status == 'failed' %}
+                      <span class="history-badge failed">Failed</span>
+                    {% else %}
+                      <span class="history-badge cancelled">Cancelled</span>
+                    {% endif %}
+                  </div>
+                  <div class="history-meta">
+                    {% if img.error %}<span class="history-err-text">{{ img.error }}</span> · {% endif %}
+                    {{ img.os_label }} · {{ img.arch }}{% if img.time_label %} · {{ img.time_label }}{% endif %}
+                  </div>
+                </div>
+                <div class="row-gap" style="flex-shrink:0;" onclick="event.stopPropagation()">
+                  <a href="/images/{{ img.id }}" class="btn btn-secondary btn-sm">View Logs</a>
+                  <a href="/create?rebuild={{ img.id }}" class="btn btn-ghost btn-sm btn-bordered">Retry</a>
+                </div>
+              </div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="rail-empty">
+            <p>No failed or cancelled builds recorded.</p>
+          </div>
+        {% endif %}
+      </div>
+    {% endif %}
+  </section>
+
+  <!-- Right Rail: Ready Images -->
+  <aside class="stack-3 prop-c-col">
+    <div class="ready-rail-head">
+      <h2 class="ready-rail-title">
+        Ready Images
+        <span class="ready-rail-count tabular">
+          ({% if filter_q and ready_images|length != all_ready_count %}{{ ready_images|length }}/{{ all_ready_count }}{% else %}{{ all_ready_count }}{% endif %})
+        </span>
+      </h2>
+      <input id="images-search"
+             hx-preserve="true"
+             type="text"
+             value="{{ filter_q }}"
+             placeholder="Filter..."
+             aria-label="Filter ready images"
+             class="ctrl ctrl-filter"
+             oninput="IF.onReadyFilterInput(this.value)"
+             onkeydown="if (event.key === 'Enter') { event.preventDefault(); }" />
+    </div>
+
+    <div class="surface">
+      {% if ready_images %}
+        <div class="ready-list">
+          {% for img in ready_images %}
+            <div class="ready-row" data-href="/images/{{ img.id }}" onclick="window.location.href=this.dataset.href">
+              <div class="ready-row-main">
+                <div class="ready-name-row" title="{{ img.name }} v{{ img.version }} ({{ img.os_label }} · {{ img.arch }})">
+                  <span class="status-dot {% if img.status == 'ready' %}dot-ready{% else %}dot-unvalidated{% endif %}"></span>
+                  <span class="ready-name">{{ img.name }}</span>
+                  {% if img.status == 'unvalidated' %}
+                    <span class="unval-tag">Unvalidated</span>
+                  {% endif %}
+                </div>
+                <div class="ready-meta tabular">
+                  <span class="mono">v{{ img.version }}</span>
+                  <span class="meta-sep">·</span>
+                  <span class="mono">{{ img.format|upper }}</span>
+                  <span class="meta-sep">·</span>
+                  <span>{{ img.size_label or '—' }}</span>
+                  {% if img.time_label %}
+                    <span class="meta-sep">·</span>
+                    <span>{{ img.time_label }}</span>
+                  {% endif %}
+                </div>
+              </div>
+              <div class="ready-row-action" onclick="event.stopPropagation()">
+                {% if img.filename %}
                   <a href="/api/outputs/{{ img.filename }}/download" class="btn btn-secondary btn-sm" style="color:#93c5fd;">Download</a>
                 {% else %}
-                  <a href="/images/{{ img.id }}" class="btn btn-secondary btn-sm">View Logs</a>
+                  <a href="/images/{{ img.id }}" class="btn btn-secondary btn-sm">Details</a>
                 {% endif %}
-              </td>
-            </tr>
+              </div>
+            </div>
           {% endfor %}
-        </tbody>
-      </table>
+        </div>
+      {% else %}
+        <div class="rail-empty">
+          {% if all_ready_count > 0 and filter_q %}
+            <p>No ready images match "{{ filter_q }}".</p>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="IF.clearReadyFilter()">Clear Filter</button>
+          {% else %}
+            <p>No ready images built yet. Completed VM images will appear here for download.</p>
+          {% endif %}
+        </div>
+      {% endif %}
     </div>
-  {% endif %}
+  </aside>
 </div>

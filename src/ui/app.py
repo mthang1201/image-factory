@@ -81,20 +81,16 @@ def create_app(project: Path) -> FastAPI:
     # HTML Pages
     # ------------------------------------------------------------------
     @app.get("/", response_class=HTMLResponse)
-    def page_images(request: Request, status: str = "all", q: str = ""):
+    def page_images(request: Request, status: str = "all", q: str = "", history: str = "0"):
         ctx = _base_context(request, "images")
-        ctx["filter_status"] = status if status in ("all", "building", "ready", "failed") else "all"
-        ctx["filter_q"] = q
-        ctx["filtered_images"] = _filter_images(ctx["images"], ctx["filter_status"], q)
+        ctx.update(_dashboard_context(ctx["images"], status=status, q=q, history=history, is_htmx=False))
         return templates.TemplateResponse(request, "images.html", ctx)
 
     @app.get("/partials/images-table", response_class=HTMLResponse)
-    def partial_images_table(request: Request, status: str = "all", q: str = ""):
+    def partial_images_table(request: Request, status: str = "all", q: str = "", history: str = "0"):
         ctx = _base_context(request, "images")
-        f_status = status if status in ("all", "building", "ready", "failed") else "all"
-        ctx["filter_status"] = f_status
-        ctx["filter_q"] = q
-        ctx["filtered_images"] = _filter_images(ctx["images"], f_status, q)
+        is_htmx = request.headers.get("hx-request", "").lower() == "true"
+        ctx.update(_dashboard_context(ctx["images"], status=status, q=q, history=history, is_htmx=is_htmx))
         return templates.TemplateResponse(request, "partials/images_table.html", ctx)
 
     @app.get("/images/{item_id:path}", response_class=HTMLResponse)
@@ -280,6 +276,44 @@ def create_app(project: Path) -> FastAPI:
         return {"downloads": runner.download_states(), "installed": base}
 
     return app
+
+
+def _dashboard_context(images: list[dict], *, status: str, q: str, history: str, is_htmx: bool) -> dict:
+    f_status = status if status in ("all", "building", "ready", "failed") else "all"
+    show_history = str(history).lower() in ("1", "true", "yes") or f_status == "failed"
+    needle = (q or "").strip().lower()
+
+    active_builds = [item for item in images if item["status"] == "building"]
+    all_ready = [item for item in images if item["status"] in ("ready", "unvalidated")]
+    if needle:
+        ready_images = [
+            item
+            for item in all_ready
+            if needle in item["name"].lower()
+            or needle in str(item.get("version", "")).lower()
+            or needle in item["os_label"].lower()
+            or needle in str(item.get("arch", "")).lower()
+            or needle in str(item.get("format", "")).lower()
+        ]
+    else:
+        ready_images = all_ready
+
+    history_images = [item for item in images if item["status"] in ("failed", "cancelled")]
+    failed_count = sum(1 for item in history_images if item["status"] == "failed")
+
+    return {
+        "filter_status": f_status,
+        "filter_q": q,
+        "show_history": show_history,
+        "is_htmx": is_htmx,
+        "active_builds": active_builds,
+        "ready_images": ready_images,
+        "all_ready_count": len(all_ready),
+        "history_images": history_images,
+        "history_count": len(history_images),
+        "failed_count": failed_count,
+        "filtered_images": _filter_images(images, f_status, q),
+    }
 
 
 def _filter_images(images: list[dict], status: str, q: str) -> list[dict]:

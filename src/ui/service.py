@@ -111,6 +111,9 @@ def parse_timestamp(value: str | None) -> float:
         return 0.0
 
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def format_relative_time(value: str | None) -> str:
     ts = parse_timestamp(value)
     if not ts:
@@ -126,6 +129,20 @@ def format_relative_time(value: str | None) -> str:
     if days == 1:
         return "Yesterday"
     return f"{days}d ago"
+
+
+def format_elapsed_time(value: str | None) -> str:
+    ts = parse_timestamp(value)
+    if not ts:
+        return ""
+    delta = max(0, int(datetime.now(timezone.utc).timestamp() - ts))
+    if delta < 60:
+        return f"{delta}s"
+    if delta < 3600:
+        mins, secs = divmod(delta, 60)
+        return f"{mins}m {secs:02d}s"
+    hours, rem = divmod(delta, 3600)
+    return f"{hours}h {rem // 60:02d}m"
 
 
 def host_status(project: Path) -> dict:
@@ -441,6 +458,34 @@ def _stage_to_step(stage: str | None) -> int:
     return mapping.get((stage or "").lower(), 1)
 
 
+def _stage_progress(stage: str | None) -> tuple[str, int]:
+    mapping = {
+        "planned": ("Preparing source media & build workspace", 15),
+        "starting": ("Preparing source media & build workspace", 20),
+        "building": ("Installing OS & provisioning packages", 50),
+        "converting": ("Compacting & converting disk image", 70),
+        "validating": ("Validating fresh-boot guest clones", 86),
+    }
+    return mapping.get((stage or "").lower(), ("Running VM build pipeline", 35))
+
+
+def _extract_log_tail(paths: list[Path | None], max_lines: int = 4) -> list[str]:
+    for candidate in paths:
+        if candidate is None:
+            continue
+        raw = _read_text_tail(candidate, max_bytes=4096)
+        if not raw.strip():
+            continue
+        lines = []
+        for ln in raw.splitlines():
+            cleaned = ANSI_RE.sub("", ln).strip()
+            if cleaned:
+                lines.append(cleaned[:160] + ("…" if len(cleaned) > 160 else ""))
+        if lines:
+            return lines[-max_lines:]
+    return []
+
+
 def _output_item_from_path(project: Path, path: Path) -> dict | None:
     try:
         manifest, image = released_image(path, require_validated=False)
@@ -523,6 +568,11 @@ def list_unified_images(project: Path, runner) -> list[dict]:
                 active_lease_ids.add(build_id)
                 seen_build_ids.add(build_id)
             stage = job.get("stage", "building")
+            step_label, progress_pct = _stage_progress(stage)
+            log_paths: list[Path | None] = []
+            with suppress(Exception):
+                resolved = runner.resolve_log_paths(job["id"])
+                log_paths = [resolved.get("build.log"), resolved.get("installer.log"), resolved.get("launcher.log")]
             items.append({
                 "id": f"job:{job['id']}",
                 "kind": "job",
@@ -538,12 +588,16 @@ def list_unified_images(project: Path, runner) -> list[dict]:
                 "status": "building",
                 "raw_status": stage,
                 "step": _stage_to_step(stage),
+                "step_label": step_label,
+                "progress_pct": progress_pct,
                 "size_bytes": None,
                 "size_label": None,
                 "virtual_gib": job.get("disk_size_gib"),
                 "timestamp": job.get("started_at"),
                 "sort_ts": parse_timestamp(job.get("started_at")) + 10_000_000_000,
                 "time_label": format_relative_time(job.get("started_at")),
+                "elapsed_label": format_elapsed_time(job.get("started_at")),
+                "log_tail": _extract_log_tail(log_paths),
                 "error": None,
             })
         elif job["status"] in ("failed", "cancelled"):
@@ -592,6 +646,8 @@ def list_unified_images(project: Path, runner) -> list[dict]:
                         recipe_data = load_yaml(rp) or {}
                 adapter = normalize_adapter(recipe_data.get("adapter", "ubuntu-autoinstall"))
                 stage = status_doc.get("status", "building")
+                step_label, progress_pct = _stage_progress(stage)
+                started_ts = lease.get("started_at") or status_doc.get("started_at")
                 items.append({
                     "id": f"run:{lid}",
                     "kind": "run",
@@ -607,12 +663,16 @@ def list_unified_images(project: Path, runner) -> list[dict]:
                     "status": "building",
                     "raw_status": stage,
                     "step": _stage_to_step(stage),
+                    "step_label": step_label,
+                    "progress_pct": progress_pct,
                     "size_bytes": None,
                     "size_label": None,
                     "virtual_gib": (recipe_data.get("build") or {}).get("disk_size_gib"),
-                    "timestamp": lease.get("started_at"),
-                    "sort_ts": parse_timestamp(lease.get("started_at")) + 10_000_000_000,
-                    "time_label": format_relative_time(lease.get("started_at")),
+                    "timestamp": started_ts,
+                    "sort_ts": parse_timestamp(started_ts) + 10_000_000_000,
+                    "time_label": format_relative_time(started_ts),
+                    "elapsed_label": format_elapsed_time(started_ts),
+                    "log_tail": _extract_log_tail([run_dir / "build.log", run_dir / "installer.log"]),
                     "error": None,
                 })
 
